@@ -25,11 +25,8 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "程序" / "data"
 sys.path.insert(0, str(ROOT / "程序"))
-try:
-    import version
-    VER = version.full() if hasattr(version, "full") else str(version.VERSION)
-except Exception:
-    VER = (ROOT / "VERSION").read_text().strip()
+import version  # noqa: E402
+VER = version.get()
 
 CODES = ["QQQ", "SPY"]
 TIMES = ["09:31:00", "10:30:00", "13:00:00", "14:00:00", "14:05:00", "14:15:00", "14:30:00", "16:00:00"]
