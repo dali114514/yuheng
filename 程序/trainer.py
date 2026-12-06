@@ -184,11 +184,19 @@ def new_c2():
         if not atr:
             continue
         b = b[(b.index.hour * 60 + b.index.minute) <= C2_END]
+        if len(b) <= c2.SIG_IDX + 1:
+            continue
         show, rev = _add_vwap(b.iloc[:c2.SIG_IDX + 1], b.iloc[c2.SIG_IDX + 1:])
         k = 100.0 / float(show["close"].iloc[-1])
         did = uuid.uuid4().hex[:12]
-        rule = c2.scan(b, atr, prev_close=c2.prev_close(code, day))
+        try:
+            cfg = json.loads((HERE.parent / "设置.json").read_text(encoding="utf-8"))
+        except Exception:
+            cfg = {}
+        rule = c2.scan(b, atr, cfg=cfg, prev_close=c2.prev_close(code, day))
         rule_r = c2.outcome(b, rule, tend="12:30") if rule["phase"] == "入场" else None
+        if len(PENDING) >= 50:
+            PENDING.pop(next(iter(PENDING)), None)
         PENDING[did] = dict(source="C2专项", code=code, rev_day=day, show=show, rev=rev, k=k, start=str(show.index[-1]),
                             mode="step", c2=True, zones=C2_ZONE, pos=0, atr=atr, rule=None, c2rule=rule, c2r=rule_r)
         bars = _pack(show, k, with_day=True)
@@ -234,6 +242,8 @@ def new_drill(mode="judge"):
         k = 100.0 / base
         tr = (show["high"] - show["low"]).tail(30).mean() * k
         did = uuid.uuid4().hex[:12]
+        if len(PENDING) >= 50:
+            PENDING.pop(next(iter(PENDING)), None)
         PENDING[did] = dict(q, show=show, rev=rev, k=k, start=str(show.index[-1]), mode=mode, pos=0)
 
         bars = _pack(show, k, with_day=True)

@@ -828,7 +828,7 @@ def build_doc(A, data, src, out_path, extra=None, stock_src="", top_lines=None):
                      f"{s['vs_ma20']:+.1f}%", f"{s['pctile']:.0f}%", state])
         day_risk = sgn(s["c1"]) * d["risk"]
         c_day = RED if day_risk > 0 else (GREEN if day_risk < 0 else None)
-        c_state = RED if "突破" in state else (ORANGE if "临近" in state else None)
+        c_state = RED if ("突破" in state or "跌破" in state) else (ORANGE if "临近" in state else None)
         cols.append([None, None, c_day, None, None, None, None, c_state])
     table(["指标", "最新", "1日", "5日", "20日", "相对MA20", "1年分位", "状态"], rows,
           widths=[3.6, 1.9, 1.7, 1.7, 1.7, 1.9, 1.6, 2.6], colors=cols)

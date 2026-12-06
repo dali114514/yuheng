@@ -28,7 +28,8 @@ def option_chain(mm, code, spot, days=7, band=0.10):
     ret, ex = ctx.get_option_expiration_date("US." + code)
     if ret != ft.RET_OK or not len(ex):
         return None
-    today = dt.date.today()
+    from zoneinfo import ZoneInfo
+    today = dt.datetime.now(ZoneInfo("America/New_York")).date()
     exps = [e for e in ex["strike_time"].tolist() if (dt.date.fromisoformat(e) - today).days <= days] or ex["strike_time"].tolist()[:1]
     time.sleep(0.6)
     ret, ch = ctx.get_option_chain("US." + code, start=exps[0], end=exps[-1])
@@ -212,12 +213,20 @@ if __name__ == "__main__":
     spots = {c: (q.get(c) or {}).get("盘前") or (q.get(c) or {}).get("夜盘") or (q.get(c) or {}).get("last") for c in codes}
     if not all(spots.values()):
         mm = _mm(cfg)
-        ret, sn = mm.ctx.get_market_snapshot(["US." + c for c in codes])
-        if ret == mm.ft.RET_OK:
-            for _, r in sn.iterrows():
-                spots[str(r["code"]).replace("US.", "")] = float(r["last_price"])
-        mm.close()
+        if mm.ok:
+            try:
+                ret, sn = mm.ctx.get_market_snapshot(["US." + c for c in codes])
+                if ret == mm.ft.RET_OK:
+                    for _, r in sn.iterrows():
+                        spots[str(r["code"]).replace("US.", "")] = float(r["last_price"])
+            finally:
+                mm.close()
     print(walls_md(cfg, codes, spots, log=print))
     mm = _mm(cfg)
-    print(capital_md(mm, codes))
-    mm.close()
+    if mm.ok:
+        try:
+            print(capital_md(mm, codes))
+        finally:
+            mm.close()
+    else:
+        print("OpenD 没连上，读不到资金流向。")

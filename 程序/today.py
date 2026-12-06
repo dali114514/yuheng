@@ -134,6 +134,8 @@ def premarket_quotes(cfg):
     import stocks
     import news
     codes = [w["code"] for w in news.research(cfg)]
+    if not codes:
+        return {}, "K 线库还没有股票，无法取盘前行情"
     mm = stocks.Moomoo(cfg.get("moomoo") or {}, lambda *a, **k: None)
     out = {}
     n = dt.datetime.now(ET)
@@ -142,21 +144,21 @@ def premarket_quotes(cfg):
         return out, "OpenD 没连上，没有盘前行情"
     try:
         ret, df = mm.ctx.get_market_snapshot(["US." + c for c in codes])
-        if ret == mm.ft.RET_OK:
-            for _, r in df.iterrows():
-                c = str(r["code"]).replace("US.", "")
-                g = lambda k: float(r.get(k) or 0) if k in r and r.get(k) == r.get(k) else 0.0
-                prev, last = g("prev_close_price"), g("last_price")
-                # 开盘前（含夜盘、周末）：moomoo 的 prev_close 是「上上个」收盘，last_price 才是最近一个常规时段收盘
-                if before_open and last:
-                    prev = last
-                q = dict(prev=prev, last=last, vol=g("volume"))
-                for key, cn in (("pre", "盘前"), ("overnight", "夜盘"), ("after", "盘后")):
-                    px = g(f"{key}_price")
-                    if px:
-                        q[cn] = px
-                        q[cn + "%"] = (px / prev - 1) * 100 if prev else None
-                out[c] = q
+        if ret != mm.ft.RET_OK:
+            return out, f"读取盘前快照失败：{df}"
+        for _, r in df.iterrows():
+            c = str(r["code"]).replace("US.", "")
+            g = lambda k: float(r.get(k) or 0) if k in r and r.get(k) == r.get(k) else 0.0
+            prev_raw, last = g("prev_close_price"), g("last_price")
+            prev = last if (before_open and last) else prev_raw
+            # 开盘前（含夜盘、周末）：moomoo 的 prev_close 是「上上个」收盘，last_price 才是最近一个常规时段收盘
+            q = dict(prev=prev, prev_close=prev_raw, last=last, vol=g("volume"))
+            for key, cn in (("pre", "盘前"), ("overnight", "夜盘"), ("after", "盘后")):
+                px = g(f"{key}_price")
+                if px:
+                    q[cn] = px
+                    q[cn + "%"] = (px / prev - 1) * 100 if prev else None
+            out[c] = q
     finally:
         mm.close()
     return out, ""

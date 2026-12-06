@@ -177,7 +177,7 @@ def simulate(b: Bars, fn, start="2010-01-01", target_r=TARGET_R, max_days=MAX_DA
     trades = []
     i = 0
     n = len(b.c)
-    while i < n - 2:
+    while i < n - 1:
         if b.d[i] < start:
             i += 1
             continue
