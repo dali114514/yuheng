@@ -10,7 +10,6 @@
 import datetime as dt
 import json
 import re
-import ssl
 import sys
 import time
 import urllib.request
@@ -43,11 +42,8 @@ CAL_CN = {
 
 
 def _ctx():
-    try:
-        import certifi
-        return ssl.create_default_context(cafile=certifi.where())
-    except Exception:
-        return ssl.create_default_context()
+    import osutil
+    return osutil.ssl_ctx()
 
 
 def _get_json(url, timeout=15):
@@ -60,16 +56,9 @@ def _local_tz():
     return dt.datetime.now().astimezone().tzinfo
 
 
-def _fmt_time(t):
-    """本地时间（你的 Mac 时区）+ 美东时间。"""
-    loc = t.astimezone(_local_tz())
-    e = t.astimezone(ET)
-    return f"{loc:%m-%d %H:%M}（美东 {e:%H:%M}）"
-
-
 def _clip(s, n):
-    s = re.sub(r"\s+", " ", s or "").strip()
-    return s if len(s) <= n else s[: n - 1] + "…"
+    import osutil
+    return osutil.clip(s, n)
 
 
 # ================================================================ 一、经济日历
@@ -205,18 +194,21 @@ def flash(watch, hours=24, per_stock=3, macro_cap=5):
 
 # ================================================================ 三、自选股
 def _session():
-    """美东时间判断当前时段。夜盘 = 周日到周四 20:00 至次日 4:00（moomoo 美股夜盘）。"""
+    """美东时间判断当前时段。夜盘 = 交易日前一晚 20:00 至次日 4:00（moomoo 美股夜盘）。"""
+    import osutil
     n = dt.datetime.now(ET)
-    m, wd = n.hour * 60 + n.minute, n.weekday()          # 周一 = 0 … 周日 = 6
-    if (m >= 20 * 60 and wd in (6, 0, 1, 2, 3)) or (m < 4 * 60 and wd in (0, 1, 2, 3, 4)):
+    m = n.hour * 60 + n.minute
+    td = osutil.is_trading_day(n.date())
+    if (m >= 20 * 60 and osutil.is_trading_day(n.date() + dt.timedelta(days=1))) or (m < 4 * 60 and td):
         return "夜盘"
-    if wd >= 5:
+    if not td:
         return "休市"
+    close_m = osutil.market_close_min(n.date())
     if 4 * 60 <= m < 9 * 60 + 30:
         return "盘前"
-    if 9 * 60 + 30 <= m < 16 * 60:
+    if 9 * 60 + 30 <= m < close_m:
         return "盘中"
-    if 16 * 60 <= m < 20 * 60:
+    if close_m <= m < 20 * 60:
         return "盘后"
     return "休市"
 
@@ -340,9 +332,19 @@ def _link(item, n=60):
 
 def macro_view(cfg, log):
     """用玉衡5.0自己的六指标框架给一句市场环境结论。"""
+    import copy
     import macro_report as mr
-    data, _ = mr.fetch_data(cfg)
-    A = mr.analyze(data, cfg)
+    def _merge(base, over):
+        out = copy.deepcopy(base)
+        for k, v in (over or {}).items():
+            if isinstance(v, dict) and isinstance(out.get(k), dict):
+                out[k] = _merge(out[k], v)
+            else:
+                out[k] = v
+        return out
+    mcfg = _merge(mr.DEFAULT_CONFIG, cfg)
+    data, _ = mr.fetch_data(mcfg)
+    A = mr.analyze(data, mcfg)
     top = [a[1] for a in A["alerts"] if a[0] == "高"][:2] or [a[1] for a in A["alerts"] if a[0] == "中"][:1]
     return f"{A['verdict']}（综合分 {A['score']:+d}）" + (f"；{'；'.join(top)}" if top else ""), A
 
@@ -367,9 +369,9 @@ def build(cfg, log=lambda *a: None):
             log(f"自选股失败：{e!r}")
             watch, quotes, extras, src = [], {}, {}, "—"
         try:
-            env, A = f_macro.result()
+            env, _ = f_macro.result()
         except Exception as e:
-            env, A = None, None
+            env = None
             log(f"宏观框架失败：{e!r}")
     try:
         by_stock, macro = flash(watch)
@@ -377,8 +379,7 @@ def build(cfg, log=lambda *a: None):
     except Exception as e:
         by_stock, macro, flash_err = {}, [], type(e).__name__
 
-    names = {w["code"]: w["name"] for w in watch}
-    today = dt.date.today()
+    today = now.astimezone(ET).date()
 
     # ---- 每只股票：涨跌 + 消息 + 财报
     rows = []
@@ -517,7 +518,7 @@ def _split(parts):
 
 
 if __name__ == "__main__":
-    import macro_report as mr
-    for m in build(mr.load_config(), log=print):
+    import osutil
+    for m in build(osutil.load_cfg(), log=print):
         print(m)
         print("-" * 40)

@@ -12,6 +12,7 @@
 import datetime as dt
 import time
 from pathlib import Path
+import osutil
 
 HERE = Path(__file__).resolve().parent
 BASE = HERE.parent
@@ -28,7 +29,8 @@ def option_chain(mm, code, spot, days=7, band=0.10):
     ret, ex = ctx.get_option_expiration_date("US." + code)
     if ret != ft.RET_OK or not len(ex):
         return None
-    today = dt.date.today()
+    from zoneinfo import ZoneInfo
+    today = dt.datetime.now(ZoneInfo("America/New_York")).date()
     exps = [e for e in ex["strike_time"].tolist() if (dt.date.fromisoformat(e) - today).days <= days] or ex["strike_time"].tolist()[:1]
     time.sleep(0.6)
     ret, ch = ctx.get_option_chain("US." + code, start=exps[0], end=exps[-1])
@@ -202,22 +204,29 @@ def capital_md(mm, codes, out=None):
 
 
 if __name__ == "__main__":
-    import json
     import sys
     sys.path.insert(0, str(HERE))
-    cfg = json.loads((BASE / "设置.json").read_text(encoding="utf-8"))
+    cfg = osutil.load_cfg()
     codes = [x.upper() for x in sys.argv[1:]] or ["QQQ", "NVDA"]
     import today
     q, _ = today.premarket_quotes(cfg)                 # 只显示，不覆盖今天的 期权墙.md
     spots = {c: (q.get(c) or {}).get("盘前") or (q.get(c) or {}).get("夜盘") or (q.get(c) or {}).get("last") for c in codes}
     if not all(spots.values()):
         mm = _mm(cfg)
-        ret, sn = mm.ctx.get_market_snapshot(["US." + c for c in codes])
-        if ret == mm.ft.RET_OK:
-            for _, r in sn.iterrows():
-                spots[str(r["code"]).replace("US.", "")] = float(r["last_price"])
-        mm.close()
+        if mm.ok:
+            try:
+                ret, sn = mm.ctx.get_market_snapshot(["US." + c for c in codes])
+                if ret == mm.ft.RET_OK:
+                    for _, r in sn.iterrows():
+                        spots[str(r["code"]).replace("US.", "")] = float(r["last_price"])
+            finally:
+                mm.close()
     print(walls_md(cfg, codes, spots, log=print))
     mm = _mm(cfg)
-    print(capital_md(mm, codes))
-    mm.close()
+    if mm.ok:
+        try:
+            print(capital_md(mm, codes))
+        finally:
+            mm.close()
+    else:
+        print("OpenD 没连上，读不到资金流向。")

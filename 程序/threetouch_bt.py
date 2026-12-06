@@ -32,6 +32,7 @@ import pandas as pd
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import history   # noqa: E402
+import store     # noqa: E402
 
 LONG = HERE / "data" / "history_long.db"
 COST = 0.01
@@ -45,7 +46,10 @@ def load_1m(code):
     if LONG.exists():
         parts.append(history.load(code, "1m", path=LONG))
     parts.append(history.load(code, "1m"))
-    df = pd.concat([p for p in parts if len(p)])
+    nonempty = [p for p in parts if len(p)]
+    if not nonempty:
+        return pd.DataFrame()
+    df = pd.concat(nonempty)
     df = df[~df.index.duplicated(keep="last")].sort_index()
     t = df.index.hour * 60 + df.index.minute
     return df[(t > 570) & (t <= 960)]
@@ -207,7 +211,11 @@ def run_code(args):
 
 
 def run(tfs=(15, 5), codes=None):
-    con = history.connect(LONG)
+    dbp = LONG if LONG.exists() else store.HISTORY
+    if not dbp.exists():
+        return []
+    import osutil
+    con = osutil.db_ro(dbp)
     try:
         cl = [r[0] for r in con.execute("SELECT DISTINCT code FROM bars_1m")]
     finally:

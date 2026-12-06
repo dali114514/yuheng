@@ -11,10 +11,9 @@ Grok 盘前雷达（每天一次，美东 9:00）：为开盘爆发准备
 import datetime as dt
 import json
 import re
-import ssl
 import sys
+import threading
 import time
-import urllib.request
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -64,15 +63,6 @@ DEFAULT = {
 PRICE = {"in": 2.0 / 1e6, "out": 6.0 / 1e6, "post": 5.0 / 1000}   # 第三方整理价格，以 docs.x.ai 为准
 
 
-
-def _ver():
-    """当前版本号（项目根目录 VERSION）。"""
-    try:
-        import version
-        return version.get()
-    except Exception:
-        return "?"
-
 def settings(cfg):
     s = dict(DEFAULT)
     s.update(cfg.get("Grok盘前") or {})
@@ -89,7 +79,7 @@ def post_time(url):
     pid = post_id(url)
     if not pid:
         return None
-    return dt.datetime.fromtimestamp(((int(pid) >> 22) + 1288834657657) / 1000, dt.timezone.utc)
+    return dt.datetime.fromtimestamp(((int(pid) >> 22) + 1288834974657) / 1000, dt.timezone.utc)
 
 
 def handle_of(url):
@@ -98,32 +88,31 @@ def handle_of(url):
 
 
 def last_close(now=None):
+    import osutil
     now = (now or dt.datetime.now(ET)).astimezone(ET)
     d = now.date()
-    while True:
+    for _ in range(14):
         d -= dt.timedelta(days=1)
-        if d.weekday() < 5:
-            return dt.datetime.combine(d, dt.time(16, 0), ET)
+        if osutil.is_trading_day(d):
+            cm = osutil.market_close_min(d)
+            return dt.datetime.combine(d, dt.time(cm // 60, cm % 60), ET)
+    return dt.datetime.combine(d, dt.time(16, 0), ET)
 
 
 def _ctx():
-    try:
-        import certifi
-        return ssl.create_default_context(cafile=certifi.where())
-    except Exception:
-        return ssl.create_default_context()
+    import osutil
+    return osutil.ssl_ctx()
 
 
 def load_cache():
-    try:
-        return json.loads(CACHE.read_text(encoding="utf-8"))
-    except Exception:
-        return {}
+    import osutil
+    return osutil.load_json(CACHE)
 
 
 def save_cache(c):
     try:
-        CACHE.write_text(json.dumps(c, ensure_ascii=False, default=str), encoding="utf-8")
+        import osutil
+        osutil.save_json(CACHE, c, default=str)
     except Exception:
         pass
 
@@ -133,8 +122,7 @@ def _local(t):
 
 
 # ================================================================ Grok 调用
-import threading as _th
-_GATE = _th.BoundedSemaphore(3)          # 整个程序同一时间最多 3 个 Grok 请求
+_GATE = threading.BoundedSemaphore(3)          # 整个程序同一时间最多 3 个 Grok 请求
 
 
 def _post(s, body, timeout=360, tries=4):
@@ -269,7 +257,8 @@ def premarket(cfg, log=lambda *a: None):
             for _, r in df.iterrows():
                 v = r.get("pre_change_rate")
                 try:
-                    out[str(r["code"]).replace("US.", "")] = float(v)
+                    f = float(v)
+                    out[str(r["code"]).replace("US.", "")] = f if f == f else None
                 except Exception:
                     out[str(r["code"]).replace("US.", "")] = None
             return out
@@ -533,7 +522,8 @@ def word_report(res, out_dir):
     at = dt.datetime.fromisoformat(res["at"])
     posts = res["posts"]
     sd = sides(posts)
-    doc.add_heading(f"玉衡5.0 v{_ver()} · Grok 盘前报告", 0)
+    import version
+    doc.add_heading(f"玉衡5.0 v{version.get()} · Grok 盘前报告", 0)
     para(f"覆盖时间：{since:%m-%d %H:%M} → {at:%m-%d %H:%M}（美东）　·　帖子 {len(posts)} 条，来自 {len({p['handle'] for p in posts})} 个账号",
          color=GREY, size=9)
     para("事实部分（谁发了什么、时间、链接、谁看涨谁看跌）由程序从已核实的帖子汇总；分析部分由 Grok 只根据这些帖子撰写。"

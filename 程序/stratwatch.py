@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-import os
 import signal
 import sys
 import time
@@ -23,27 +22,18 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 BASE = HERE.parent
 sys.path.insert(0, str(HERE))
+import osutil        # noqa: E402
 import stratlive as S  # noqa: E402
 
 DATA = HERE / "data"
 STATUS = DATA / ".strat_status.json"
 SENT = DATA / ".stratwatch_sent.json"
-PID_FILE = HERE / ".stratwatch.pid"
 HOT = BASE / "数据" / "热数据"
 POPUP_KINDS = {"入场", "出场", "加仓", "走一半", "砍", "熔断", "不做"}
 FRESH_MIN = 3                      # 只弹最近 3 分钟内发生的（中途重启时，老的只记下、不补弹）
 
-
-def cfg_all():
-    try:
-        return json.loads((BASE / "设置.json").read_text(encoding="utf-8"))
-    except Exception:
-        return {}
-
-
-def et_now():
-    from zoneinfo import ZoneInfo
-    return dt.datetime.now(ZoneInfo("America/New_York"))
+cfg_all = osutil.load_cfg
+et_now = osutil.et_now
 
 
 def log(t):
@@ -65,11 +55,6 @@ def save_sent(day, keys):
         pass
 
 
-def notify(title, text, critical):
-    import guard
-    guard.popup(title, text, critical)
-
-
 def journal_line(day, line):
     try:
         import today
@@ -84,8 +69,8 @@ def journal_line(day, line):
 
 def write_status(day, res, note=""):
     try:
-        STATUS.write_text(json.dumps(dict(date=str(day), at=f"{et_now():%H:%M}", note=note, stocks=res), ensure_ascii=False,
-                                     default=lambda x: float(x) if hasattr(x, "__float__") else str(x)), encoding="utf-8")
+        osutil.save_json(STATUS, dict(date=str(day), at=f"{et_now():%H:%M}", note=note, stocks=res),
+                         default=lambda x: float(x) if hasattr(x, "__float__") else str(x))
         L = [f"# 策略提醒 · {day} {et_now():%H:%M} 美东", ""]
         if note:
             L += [note, ""]
@@ -161,7 +146,7 @@ def scan_once(feed, day, now, sent, popups_on):
         journal_line(day, f"- {ev['t']} [{ev['kind']}] {text.replace(chr(10), '；')}" + ("" if fresh else "（补记，没弹窗）"))
         log(f"{code} {ev['kind']}：{text.splitlines()[0]}")
         if fresh and popups_on and locked:
-            notify(f"策略提醒 · {ev['kind']}" + (f" · {code}" if code != "—" else ""), text, ev["kind"] in POPUP_KINDS)
+            osutil.popup(f"策略提醒 · {ev['kind']}" + (f" · {code}" if code != "—" else ""), text, ev["kind"] in POPUP_KINDS)
     save_sent(day, sent)
     note = "" if locked else "纪律设置还是草稿：只显示，不弹窗（锁定后才弹）"
     if brk:
@@ -170,12 +155,7 @@ def scan_once(feed, day, now, sent, popups_on):
 
 
 def main():
-    PID_FILE.write_text(str(os.getpid()))
-
-    def bye(*_):
-        PID_FILE.unlink(missing_ok=True)
-        sys.exit(0)
-    signal.signal(signal.SIGTERM, bye)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     log("策略提醒启动")
     feed, feed_codes = None, None
     import c2watch
@@ -189,11 +169,12 @@ def main():
             write_status(n.date(), {}, "已关闭（设置.json → 策略提醒 → 模式）")
             time.sleep(30)
             continue
-        if n.weekday() >= 5 or not (571 <= m <= 961):          # 9:31–16:01
+        close_m = osutil.market_close_min(n.date())
+        if not osutil.market_open(n, start_min=571, end_min=close_m + 2):          # 9:31–收盘后 1 分钟
             if feed is not None:
                 feed.close()
                 feed = None
-            write_status(today.session_day(n), {}, "周末休市" if n.weekday() >= 5 else ("等开盘（9:31 开始）" if m < 571 else "今天已收盘"))
+            write_status(today.session_day(n), {}, "休市" if not osutil.is_trading_day(n.date()) else ("等开盘（9:31 开始）" if m < 571 else "今天已收盘"))
             time.sleep(30)
             continue
         day = n.date()

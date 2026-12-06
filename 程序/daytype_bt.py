@@ -29,6 +29,7 @@ HERE = Path(__file__).resolve().parent
 BASE = HERE.parent
 sys.path.insert(0, str(HERE))
 import intraday as I  # noqa: E402
+import c2  # noqa: E402
 
 CHECKS = [("09:45", 585), ("10:00", 600), ("10:30", 630), ("11:00", 660)]
 FEATS = ["gap", "mv", "rng", "pos", "vw", "first", "mom15", "qmv", "qvw", "absmv", "gap_x_mv"]
@@ -65,13 +66,13 @@ def run_symbol(code):
             continue
         o, h, l, c, v = (g[x].values.astype(float) for x in ("open", "high", "low", "close", "volume"))
         tmin = g.index.hour.values * 60 + g.index.minute.values
-        vw = I._vwap(h, l, c, v)
+        vw = c2.vwap(h, l, c, v)
         dtype = I.DT_IDS.index(I.day_type(o, h, l, c, atr))
         qq = qg.get(day)
         qatr = float(qd.loc[day]["atr_prev"]) if day in qd.index and qd.loc[day]["atr_prev"] > 0 else None
         if qq is not None and len(qq):
             qo, qh, ql, qc, qv = (qq[x].values.astype(float) for x in ("open", "high", "low", "close", "volume"))
-            qvw = I._vwap(qh, ql, qc, qv)
+            qvw = c2.vwap(qh, ql, qc, qv)
             qt = qq.index.hour.values * 60 + qq.index.minute.values
         for name, tm in CHECKS:
             ks = np.flatnonzero(tmin == tm)

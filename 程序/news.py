@@ -44,7 +44,8 @@ EARN = re.compile(r"财报|业绩|季报|营收|每股收益|EPS|指引|earnings
 
 
 def et_now():
-    return dt.datetime.now(ET)
+    import osutil
+    return osutil.et_now()
 
 
 def _id(*parts):
@@ -56,8 +57,9 @@ def research(cfg=None):
     """研究名单：K 线库里的全部代码 + 名称（个股设置.xlsx 里有的）。"""
     codes = []
     try:
-        import sqlite3
-        con = sqlite3.connect(Path(HERE / 'data' / 'history.db').resolve().as_uri() + "?mode=ro", uri=True)
+        import osutil
+        import store
+        con = osutil.db_ro(store.HISTORY)
         codes = [r[0] for r in con.execute("SELECT DISTINCT code FROM bars_1d ORDER BY 1")]
         con.close()
     except Exception:
@@ -350,9 +352,6 @@ def collect(cfg=None, hours=24, log=print, sources=("wscn", "yahoo", "calendar",
 
 
 if __name__ == "__main__":
-    try:
-        import macro_report as mr
-        cfg = mr.load_config()
-    except Exception:
-        cfg = {}
+    import osutil
+    cfg = osutil.load_cfg()
     print(collect(cfg, hours=int(sys.argv[1]) if len(sys.argv) > 1 else 24))

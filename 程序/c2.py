@@ -13,10 +13,10 @@ C1 / C2 / C3 打法（1 分钟图）：规则判断，回测、盘中监测、�
   ④ 止损：C2 的极值外一点；目标：2R（同时给出 C1 极值）；11:00 还没入场就放弃
   只用当时已经收盘的K线，不会用到未来数据。参数在 设置.json →「C2打法」。
 """
-import datetime as dt
-
 import numpy as np
 import pandas as pd
+
+import osutil
 
 DEFAULT = {
     "C1最小幅度_ATR": 0.05,       # 第 6 根离开盘价至少多少倍日线 ATR
@@ -44,9 +44,8 @@ def settings(cfg=None):
     return s
 
 
-def _hm(x):
-    h, m = str(x).split(":")
-    return int(h) * 60 + int(m)
+def vwap(h, l, c, v):
+    return np.cumsum((h + l + c) / 3 * v) / np.maximum(np.cumsum(v), 1e-9)
 
 
 def scan(bars, atr_d, cfg=None, s=None, prev_close=None):
@@ -100,7 +99,7 @@ def scan(bars, atr_d, cfg=None, s=None, prev_close=None):
                reasons=[f"C1 {'向上' if d == 1 else '向下'}：第 6 根收在开盘价和 VWAP {word}，等回踩 VWAP"
                         + ("或 FVG" if s["回踩区域"] == "VWAP或FVG" else "")])
     tol = s["回踩容差_ATR"] * atr_d
-    last_entry = _hm(s["最晚入场"])
+    last_entry = osutil.hm_to_min(s["最晚入场"])
     touched, c2_ext, wait = None, None, 0
     for i in range(k + 1, n):
         if touched is None:
@@ -109,9 +108,12 @@ def scan(bars, atr_d, cfg=None, s=None, prev_close=None):
                 return out
             ext = max(ext, h[i]) if d == 1 else min(ext, l[i])
             hit_vw = (l[i] <= vw[i] + tol) if d == 1 else (h[i] >= vw[i] - tol)
-            hit_fvg = fvg is not None and ((l[i] <= fvg[1]) if d == 1 else (h[i] >= fvg[0]))
+            hit_fvg = i > k + 1 and fvg is not None and ((l[i] <= fvg[1]) if d == 1 else (h[i] >= fvg[0]))
             if hit_vw or (s["回踩区域"] == "VWAP或FVG" and hit_fvg):
                 touched, c2_ext, wait = i, (l[i] if d == 1 else h[i]), 0
+                if (c2_ext - c1_origin) * d <= 0:
+                    out.update(phase="作废", reasons=[f"回调越过 C1 起点 {c1_origin:.2f}，这一波作废"])
+                    return out
                 out.update(phase="回踩中", touch_t=f"{bars.index[i]:%H:%M}", c1_ext=float(ext),
                            reasons=[f"{bars.index[i]:%H:%M} 回踩到{'VWAP' if hit_vw else 'FVG'}，碰到那一根不进，等确认组合"])
             continue
@@ -165,7 +167,7 @@ def outcome(bars, sig, tend="16:00"):
         return dict(R=None, hit="开盘价已过止损", entry=e)
     target = e + d * (abs(sig["target"] - sig["entry"]) / abs(sig["entry"] - sig["stop"])) * risk
     for j in range(i + 1, len(o)):
-        if t[j] > _hm(tend):
+        if t[j] > osutil.hm_to_min(tend):
             return dict(R=d * (c[j - 1] - e) / risk, hit="到时间", entry=e)
         if (o[j] - stop) * d <= 0:
             return dict(R=d * (o[j] - e) / risk, hit="止损", entry=e)
@@ -257,7 +259,7 @@ def scan_b(bars, atr_d, qqq=None, prev_high=None, s=None):
     if bars is None or len(bars) < 6 or not atr_d or atr_d != atr_d:
         return None
     t = bars.index[-1]
-    if t.hour * 60 + t.minute > _hm(s["最晚"]):
+    if t.hour * 60 + t.minute > osutil.hm_to_min(s["最晚"]):
         return None
     o, h, l, c, v = (bars[x].values.astype(float) for x in ("open", "high", "low", "close", "volume"))
     tp = (h + l + c) / 3

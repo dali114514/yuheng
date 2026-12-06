@@ -23,7 +23,7 @@ import pandas as pd
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import history                 # noqa: E402
+import store                   # noqa: E402
 from threetouch_bt import load_1m, LONG, SKIP   # noqa: E402
 
 
@@ -65,7 +65,6 @@ def run_code(code):
             continue
         o, h, l, c = (b[x].values.astype(float) for x in ("open", "high", "low", "close"))
         v = b.volume.values.astype(float)
-        t = np.asarray(b.index.hour * 60 + b.index.minute)
         A = atr.get(day)
         if prev is not None and A == A and A > 0:
             P = prev
@@ -123,7 +122,11 @@ def run_code(code):
 
 
 def run(codes=None):
-    con = history.connect(LONG)
+    dbp = LONG if LONG.exists() else store.HISTORY
+    if not dbp.exists():
+        return pd.DataFrame()
+    import osutil
+    con = osutil.db_ro(dbp)
     try:
         cl = [r[0] for r in con.execute("SELECT DISTINCT code FROM bars_1m")]
     finally:

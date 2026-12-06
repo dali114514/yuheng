@@ -30,6 +30,7 @@ HERE = Path(__file__).resolve().parent
 BASE = HERE.parent
 sys.path.insert(0, str(HERE))
 import intraday as I  # noqa: E402
+import c2  # noqa: E402
 import daytype_bt as D  # noqa: E402
 
 CHECKS = D.CHECKS
@@ -61,7 +62,7 @@ def day_combos(g, row, qday, c2s, start_min, prem_x):
     """这个时间点之后（信号K结束 > start_min）、13:00 之前每条入场每个方向的第一个信号，56 种出场的期权收益：{组合键: 收益}。"""
     I.ENTRY_FROM, I.ENTRY_TO = start_min + 1, ENTRY_LAST
     o, h, l, c, v = (g[x].values.astype(float) for x in ("open", "high", "low", "close", "volume"))
-    vw = I._vwap(h, l, c, v)
+    vw = c2.vwap(h, l, c, v)
     tmin = g.index.hour.values * 60 + g.index.minute.values
     atr, iv = float(row["atr_prev"]), float(row["iv"])
     out = {}

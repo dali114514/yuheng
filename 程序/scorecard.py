@@ -19,7 +19,6 @@
 import datetime as dt
 import json
 import re
-import sqlite3
 import sys
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -27,9 +26,11 @@ from zoneinfo import ZoneInfo
 HERE = Path(__file__).resolve().parent
 BASE = HERE.parent
 sys.path.insert(0, str(HERE))
+import osutil  # noqa: E402
+import store  # noqa: E402
 ET = ZoneInfo("America/New_York")
 INDEX = BASE / "数据" / "冷数据" / "信息面" / ".index"
-TRADING_DB = HERE / "data" / "trading.db"
+TRADING_DB = store.TRADING
 MIN_DAYS = 40
 
 DEFAULTS = {
@@ -50,17 +51,14 @@ MANUAL_DATA = ["利好", "利空", "中性", "不清楚"]
 
 def settings(cfg=None):
     if cfg is None:
-        try:
-            cfg = json.loads((BASE / "设置.json").read_text(encoding="utf-8"))
-        except Exception:
-            cfg = {}
+        cfg = osutil.load_cfg()
     s = dict(DEFAULTS)
     s.update({k: v for k, v in (cfg.get("打分卡") or {}).items() if k in DEFAULTS and v})
     return s
 
 
 def et_now():
-    return dt.datetime.now(ET)
+    return osutil.et_now()
 
 
 def folder(day, make=True):
@@ -72,7 +70,9 @@ def folder(day, make=True):
 
 def prev_weekday(d):
     d = d - dt.timedelta(days=1)
-    while d.weekday() >= 5:
+    for _ in range(14):
+        if osutil.is_trading_day(d):
+            break
         d -= dt.timedelta(days=1)
     return d
 
@@ -101,10 +101,17 @@ def _items(start, end):
     return out
 
 
+def _word_hit(w, low):
+    wl = w.lower()
+    if wl.isascii():
+        return re.search(rf"\b{re.escape(wl)}\b", low) is not None
+    return wl in low
+
+
 def classify(text, s):
     low = text.lower()
-    pos = [w for w in s["利好词"] if w.lower() in low]
-    neg = [w for w in s["利空词"] if w.lower() in low]
+    pos = [w for w in s["利好词"] if _word_hit(w, low)]
+    neg = [w for w in s["利空词"] if _word_hit(w, low)]
     return pos, neg
 
 
@@ -135,9 +142,15 @@ def tag_news(day, codes, cfg=None, now=None):
              and not any(w in (it.get("title") or "") for w in s["排除词"])]
     out = {}
     for c in codes:
-        mine = [it for it in items if c in (it.get("codes") or [])]
+        mine, seen_k = [], set()
+        for it in sorted((it for it in items if c in (it.get("codes") or [])), key=lambda x: x["_t"], reverse=True):
+            dk = (it.get("url") or "").strip() or (it.get("title") or "")[:40]
+            if dk in seen_k:
+                continue
+            seen_k.add(dk)
+            mine.append(it)
         heads, P, N = [], 0, 0
-        for it in sorted(mine, key=lambda x: x["_t"], reverse=True):
+        for it in mine:
             pos, neg = classify(f"{it.get('title', '')} {it.get('summary', '')}", s)
             P += bool(pos)
             N += bool(neg)
@@ -258,7 +271,6 @@ def add_card(day, code, manual, auto):
 
 def auto_items(code, day, bars, qqq, plan, items, atr, pc):
     """打分卡里程序自动填的客观项（按点「记一张」那一刻能看到的K线）。"""
-    import numpy as np
     a = {}
     tags = load_tags(day)
     t = ((tags or {}).get("个股") or {}).get(code)
@@ -315,9 +327,11 @@ def trades():
     import pandas as pd
     if not TRADING_DB.exists():
         return pd.DataFrame()
-    con = sqlite3.connect(TRADING_DB.resolve().as_uri() + "?mode=ro", uri=True)
+    con = osutil.db_ro(TRADING_DB)
     try:
-        return pd.read_sql_query("SELECT trade_id, date, underlying, direction, open_ts, qty, pnl, tag FROM trades", con)
+        return pd.read_sql_query("SELECT trade_id, date, underlying, direction, open_ts, qty, pnl, tag FROM trades WHERE close_ts IS NOT NULL AND pnl IS NOT NULL", con)
+    except Exception:
+        return pd.DataFrame()
     finally:
         con.close()
 
@@ -423,7 +437,7 @@ if __name__ == "__main__":
     elif "--tag" in sys.argv:
         import today
         import news
-        cfg = json.loads((BASE / "设置.json").read_text(encoding="utf-8"))
+        cfg = osutil.load_cfg()
         day = today.session_day()
         codes = [w["code"] for w in news.research(cfg)]
         tags, macro = tag_news(day, codes, cfg)

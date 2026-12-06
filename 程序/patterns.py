@@ -16,6 +16,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import osutil
 
 HERE = Path(__file__).resolve().parent
 BASE = HERE.parent
@@ -78,8 +79,7 @@ def _sh(a, k):
     return np.r_[np.full(k, np.nan), a[:-k]] if len(a) > k else np.full(len(a), np.nan)
 
 
-def vwap(h, l, c, v):
-    return np.cumsum((h + l + c) / 3 * v) / np.maximum(np.cumsum(v), 1e-9)
+from c2 import vwap  # noqa: E402
 
 
 def to5(b):
@@ -284,7 +284,7 @@ def build_stats(codes=None, log=print, path=None, cfg=None):
             for frame, (t0, t1, hz) in WIN.items():
                 bb = b if frame == "1分钟" else to5(b)
                 qq = q if frame == "1分钟" else to5(q)
-                if bb is None or len(bb) < 20:
+                if bb is None or len(bb) < 20 or qq is None or not len(qq):
                     continue
                 o, h, l, c, v = (bb[x].values.astype(float) for x in ("open", "high", "low", "close", "volume"))
                 t = bb.index.hour * 60 + bb.index.minute
@@ -549,8 +549,8 @@ def live(code, b, atr, qb, plan_item, plan_dir, c1_dir, prev_hl, cfg=None):
         o, h, l, c, v = (bb[x].values.astype(float) for x in ("open", "high", "low", "close", "volume"))
         vw = vwap(h, l, c, v)
         i = len(c) - 1
-        if qb is not None and len(qb):
-            qq = qb if frame == "1分钟" else to5(qb)
+        qq = (qb if frame == "1分钟" else to5(qb)) if (qb is not None and len(qb)) else None
+        if qq is not None and len(qq):
             qv = vwap(*(qq[x].values.astype(float) for x in ("high", "low", "close", "volume")))
             qc, qo = float(qq["close"].iloc[-1]), float(qq["open"].iloc[0])
             q_dir = 1 if (qc > qv[-1] and qc > qo) else -1 if (qc < qv[-1] and qc < qo) else 0
@@ -589,7 +589,7 @@ def live(code, b, atr, qb, plan_item, plan_dir, c1_dir, prev_hl, cfg=None):
             ctxs.append("顺VWAP" if side_ok else "逆VWAP")
             ctxs.append("QQQ同向" if q_dir == d else "QQQ反向")
             g, checks = grade(d, plan_dir, side_ok, c1_dir, q_dir == d, "、".join(dict.fromkeys(near_lv)), stop, s, tmin)
-            if res["box"] and not box and frame == "1分钟":
+            if res["box"] and not box and frame == "1分钟" and g != "纪律不允许":
                 g = "震荡中"
             res["events"].append(dict(frame=frame, name=name, dir=d, grade=g, checks=checks, price=float(c[i]),
                                       stop_usd=round(stop, 2), why=CARDS[name][1], prob=prob_text(frame, name, ctxs),
@@ -631,16 +631,12 @@ def write_hot(day, now, results, recent):
 
 
 # ================================================================ 记录和收盘评估
-SCHEMA = """CREATE TABLE IF NOT EXISTS pattern_live (
-    date TEXT, t TEXT, code TEXT, frame TEXT, name TEXT, dir INTEGER, grade TEXT, price REAL, stop_usd REAL,
-    notified INTEGER, f15 REAL, PRIMARY KEY (date, t, code, frame, name))"""
 
 
 def record(day, code, e, notified):
     import store
     con = store.connect()
     try:
-        con.execute(SCHEMA)
         with con:
             con.execute("INSERT OR IGNORE INTO pattern_live (date, t, code, frame, name, dir, grade, price, stop_usd, notified) "
                         "VALUES (?,?,?,?,?,?,?,?,?,?)", (str(day), e["t"], code, e["frame"], e["name"], e["dir"], e["grade"],
@@ -654,7 +650,6 @@ def evaluate_day(day, bars_of, atr_of):
     import store
     con = store.connect()
     try:
-        con.execute(SCHEMA)
         rows = con.execute("SELECT t, code, frame, name, dir, price FROM pattern_live WHERE date = ? AND f15 IS NULL",
                            (str(day),)).fetchall()
     finally:
@@ -682,29 +677,11 @@ def evaluate_day(day, bars_of, atr_of):
     return len(upd)
 
 
-def weekly_md(days=7):
-    """最近一周盘中提醒的效果，按级别分（周报用）。"""
-    import store
-    con = store.connect()
-    try:
-        con.execute(SCHEMA)
-        since = (dt.date.today() - dt.timedelta(days=days)).isoformat()
-        df = pd.read_sql_query("SELECT * FROM pattern_live WHERE date >= ? AND f15 IS NOT NULL", con, params=[since])
-    finally:
-        con.close()
-    if not len(df):
-        return "形态监测：这周还没有可评估的记录。"
-    L = ["形态监测（往形态方向 15 分钟后走了多少倍 ATR；样本少时只看个大概）："]
-    for g, x in df.groupby("grade"):
-        L.append(f"- {g} 级 {len(x)} 次：往方向 {(x.f15 > 0).mean() * 100:.0f}%，平均 {x.f15.mean():+.3f} ATR")
-    return "\n".join(L)
-
-
 if __name__ == "__main__":
     import sys
     sys.path.insert(0, str(HERE))
     if "--build" in sys.argv:
-        cfg = json.loads((BASE / "设置.json").read_text(encoding="utf-8"))
+        cfg = osutil.load_cfg()
         build_stats(cfg=cfg)
     else:
         print("用法：python 程序/patterns.py --build   （用历史 1 分钟K重算形态概率）")

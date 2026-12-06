@@ -2,10 +2,10 @@
 """
 盘感训练：从历史 K 线库抽一段行情，遮住后面的K线，你先判断（做多 / 做空 / 不做 + 止损），再揭晓结果
 
-  · 一半以上的题目抽自规则引擎在历史上真正出过信号的位置（形态统计的 pattern_samples），其余随机抽
+  · 一部分题目抽自旧规则引擎留在 trading.db 里的历史信号位置（pattern_samples，只有老库才有），其余随机抽
   · 股票名和日期在揭晓前隐藏；价格换算成「最后一根收盘 = 100」，看不出是哪只票
   · 结果用和信号结果一样的规则判断：先到目标（默认 2 倍风险）还是先到止损
-  · 每道题存进 drills 表；统计页告诉你：整体准确率、你和规则引擎意见不同时谁对得多
+  · 每道题存进 drills 表；统计页告诉你：整体准确率、你和旧规则引擎意见不同时谁对得多
   · 题目只出在 Kill Zone 里、只用大盘股（设置.json → 盘感训练：Kill_Zone、大盘股名单，可以自己改）
       整体判断：判断时间点落在 Kill Zone 内；逐根入场：K 线照常一根根翻，但只有最新一根在 Kill Zone 里才能入场
   · 逐根入场（练入场点）：只给前一天的K线，当天从开盘起一根一根往后翻（「下一根」），
@@ -14,30 +14,28 @@
 控制台右上角「盘感训练」打开，浏览器里做题。
 """
 import datetime as dt
-import json
 import random
 import re
 import sys
 import threading
 import uuid
 import webbrowser
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pandas as pd
+from flask import request
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import osutil  # noqa: E402
 import c2         # noqa: E402
 import history    # noqa: E402
 import outcomes   # noqa: E402
 import store      # noqa: E402
+import web        # noqa: E402
 
 PORT = 8765
 VERSION = int(Path(__file__).stat().st_mtime)          # 控制台用它判断正在跑的是不是最新版
-SCHEMA = """CREATE TABLE IF NOT EXISTS drills (
-    drill_id TEXT PRIMARY KEY, ts TEXT, source TEXT, code TEXT, date TEXT, start TEXT, call TEXT, stop REAL, target REAL,
-    hit TEXT, mfe_r REAL, mae_r REAL, close_r REAL, rule_play TEXT, rule_dir TEXT, rule_hit TEXT, correct INTEGER)"""
 PENDING = {}
 DEFAULT_SET = {
     "Kill_Zone": ["09:30-11:00", "13:30-16:00"],          # 美东时间；纽约早盘 / 午后两段
@@ -48,19 +46,10 @@ DEFAULT_SET = {
 
 def tset():
     s = dict(DEFAULT_SET)
-    try:
-        s.update((json.loads((HERE.parent / "设置.json").read_text(encoding="utf-8")).get("盘感训练") or {}))
-    except Exception:
-        pass
-    zones = []
-    for z in s.get("Kill_Zone") or []:
-        try:
-            a, b = [int(x[:2]) * 60 + int(x[3:5]) for x in str(z).replace("–", "-").split("-")]
-            zones.append((a, b))
-        except Exception:
-            pass
+    s.update(osutil.load_cfg().get("盘感训练") or {})
+    import engine_render
     codes = {str(c).strip().upper() for c in (s.get("大盘股名单") or []) if str(c).strip()}
-    return zones or [(570, 660), (810, 960)], codes
+    return engine_render.zones({"盘感训练": s}), codes
 
 
 def _zone_minutes(zones):
@@ -73,15 +62,6 @@ def in_zone(ts, zones):
     """K线结束时间 ts 是否在 Kill Zone 里（9:35 结束的那根 = 9:30–9:35，算在 09:30 开始的区间里）。"""
     m = ts.hour * 60 + ts.minute
     return any(a < m <= b for a, b in zones)
-EXTRA_COLS = {"mode": "TEXT", "wait_bars": "INTEGER", "entry_px": "REAL", "r_result": "REAL"}
-
-
-def _ensure(con):
-    con.execute(SCHEMA)
-    have = {r[1] for r in con.execute("PRAGMA table_info(drills)")}
-    for c, t in EXTRA_COLS.items():
-        if c not in have:
-            con.execute(f"ALTER TABLE drills ADD COLUMN {c} {t}")
 
 
 def _days(code):
@@ -184,11 +164,16 @@ def new_c2():
         if not atr:
             continue
         b = b[(b.index.hour * 60 + b.index.minute) <= C2_END]
+        if len(b) <= c2.SIG_IDX + 1:
+            continue
         show, rev = _add_vwap(b.iloc[:c2.SIG_IDX + 1], b.iloc[c2.SIG_IDX + 1:])
         k = 100.0 / float(show["close"].iloc[-1])
         did = uuid.uuid4().hex[:12]
-        rule = c2.scan(b, atr, prev_close=c2.prev_close(code, day))
+        cfg = osutil.load_cfg()
+        rule = c2.scan(b, atr, cfg=cfg, prev_close=c2.prev_close(code, day))
         rule_r = c2.outcome(b, rule, tend="12:30") if rule["phase"] == "入场" else None
+        if len(PENDING) >= 50:
+            PENDING.pop(next(iter(PENDING)), None)
         PENDING[did] = dict(source="C2专项", code=code, rev_day=day, show=show, rev=rev, k=k, start=str(show.index[-1]),
                             mode="step", c2=True, zones=C2_ZONE, pos=0, atr=atr, rule=None, c2rule=rule, c2r=rule_r)
         bars = _pack(show, k, with_day=True)
@@ -234,6 +219,8 @@ def new_drill(mode="judge"):
         k = 100.0 / base
         tr = (show["high"] - show["low"]).tail(30).mean() * k
         did = uuid.uuid4().hex[:12]
+        if len(PENDING) >= 50:
+            PENDING.pop(next(iter(PENDING)), None)
         PENDING[did] = dict(q, show=show, rev=rev, k=k, start=str(show.index[-1]), mode=mode, pos=0)
 
         bars = _pack(show, k, with_day=True)
@@ -367,7 +354,6 @@ def answer_step(did, call, stop=None, target=None):
                    rule_hit=(f"{rr_['R']:+.2f}R" if rr_ and rr_.get("R") is not None else cr["phase"]))
     con = store.connect()
     try:
-        _ensure(con)
         with con:
             cols = list(row)
             con.execute(f"INSERT OR REPLACE INTO drills ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
@@ -433,7 +419,6 @@ def answer(did, call, stop=None, target=None):
     row["mode"] = "judge"
     con = store.connect()
     try:
-        _ensure(con)
         with con:
             cols = list(row)
             con.execute(f"INSERT OR REPLACE INTO drills ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
@@ -454,7 +439,6 @@ def answer(did, call, stop=None, target=None):
 def stats():
     con = store.connect()
     try:
-        _ensure(con)
         rows = con.execute("SELECT call, hit, rule_dir, rule_hit, source FROM drills WHERE COALESCE(mode, 'judge') = 'judge'").fetchall()
         st = con.execute("SELECT call, hit, wait_bars, r_result, mae_r FROM drills WHERE mode = 'step'").fetchall()
         sc = con.execute("SELECT call, hit, wait_bars, r_result, mae_r, rule_dir, rule_hit FROM drills WHERE mode = 'c2'").fetchall()
@@ -495,61 +479,55 @@ def stats():
                 skip_sig=dict(n=len(skipped_sig), rule_win=sum(1 for r in skipped_sig if r[3] == "目标")))
 
 
-class H(BaseHTTPRequestHandler):
-    def log_message(self, *a):
-        pass
+# ================================================================ 网页（地址在这里，Flask 外壳在 web.py）
+WEB = web.app("trainer", web.local_only(PORT), files=("yuheng.css",))
 
-    def _send(self, code, body, ctype="application/json; charset=utf-8"):
-        b = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(b)
 
-    def do_GET(self):
-        try:
-            if self.path in ("/", "/index.html"):
-                import version
-                self._send(200, version.page(HERE / "trainer.html"), "text/html; charset=utf-8")
-            elif self.path == "/yuheng.css":
-                self._send(200, (HERE / "yuheng.css").read_bytes(), "text/css; charset=utf-8")
-            elif self.path.startswith("/brand/"):       # 玉衡标志素材（只认 brand 目录下的文件名）
-                name = self.path.removeprefix("/brand/").split("?")[0]
-                f = HERE / "brand" / name
-                if "/" in name or ".." in name or not f.is_file():
-                    return self._send(404, {"error": "not found"})
-                self._send(200, f.read_bytes(), "image/png" if name.endswith(".png") else "image/x-icon")
-            elif self.path.startswith("/api/new"):
-                self._send(200, new_drill("c2" if "mode=c2" in self.path else "step" if "mode=step" in self.path else "judge"))
-            elif self.path.startswith("/api/step"):
-                self._send(200, step(self.path.split("id=")[-1]))
-            elif self.path.startswith("/api/version"):
-                self._send(200, dict(version=VERSION))
-            elif self.path.startswith("/api/stats"):
-                self._send(200, stats())
-            else:
-                self._send(404, {"error": "not found"})
-        except Exception as e:
-            self._send(500, {"error": f"{type(e).__name__}: {e}"})
+def _num(x):
+    return float(x) if x not in (None, "") else None
 
-    def do_POST(self):
-        try:
-            n = int(self.headers.get("Content-Length") or 0)
-            d = json.loads(self.rfile.read(n) or b"{}")
-            f = lambda x: float(x) if x not in (None, "") else None
-            if self.path.startswith("/api/answer_step"):
-                self._send(200, answer_step(d.get("id"), d.get("call"), f(d.get("stop")), f(d.get("target"))))
-            elif self.path.startswith("/api/answer"):
-                self._send(200, answer(d.get("id"), d.get("call"), f(d.get("stop")), f(d.get("target"))))
-            else:
-                self._send(404, {"error": "not found"})
-        except Exception as e:
-            self._send(500, {"error": f"{type(e).__name__}: {e}"})
+
+@WEB.get("/")
+@WEB.get("/index.html")
+def _home():
+    return web.page("trainer.html")
+
+
+@WEB.get("/api/new")
+def _new():
+    m = request.args.get("mode")
+    return web.reply(new_drill(m if m in ("c2", "step") else "judge"))
+
+
+@WEB.get("/api/step")
+def _step():
+    return web.reply(step(request.args.get("id", "")))
+
+
+@WEB.get("/api/version")
+def _version():
+    return web.reply(dict(version=VERSION))
+
+
+@WEB.get("/api/stats")
+def _stats():
+    return web.reply(stats())
+
+
+@WEB.post("/api/answer")
+def _answer():
+    d = web.body()
+    return web.reply(answer(d.get("id"), d.get("call"), _num(d.get("stop")), _num(d.get("target"))))
+
+
+@WEB.post("/api/answer_step")
+def _answer_step():
+    d = web.body()
+    return web.reply(answer_step(d.get("id"), d.get("call"), _num(d.get("stop")), _num(d.get("target"))))
 
 
 def main(open_browser=True):
-    srv = ThreadingHTTPServer(("127.0.0.1", PORT), H)
+    srv = web.server(WEB, "127.0.0.1", PORT)
     url = f"http://127.0.0.1:{PORT}/"
     print("=" * 50)
     import version

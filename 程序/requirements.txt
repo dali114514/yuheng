@@ -8,3 +8,6 @@ moomoo-api
 discord.py>=2.4
 scipy
 psutil
+flask>=3.0
+certifi
+tzdata
