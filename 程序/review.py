@@ -16,6 +16,7 @@ sys.path.insert(0, str(HERE))
 
 import history      # noqa: E402
 import journal      # noqa: E402
+import store        # noqa: E402
 
 TAGS = ("计划内", "方向相反", "计划外", "没定计划")
 
@@ -38,7 +39,7 @@ def money(x):
 
 
 def summary(day, path=None):
-    con = journal.connect(path)
+    con = store.connect(path)
     L = [f"**收盘复盘 · {day}（美东）**"]
     try:
         plan_new = None
@@ -166,7 +167,7 @@ def run(cfg, log=print, day=None):
 def today_extras(day):
     """纪律触发记录 + 早盘 C2 信号结果（合进收盘复盘）。"""
     L = []
-    con = journal.connect()
+    con = store.connect()
     try:
         try:
             ev = con.execute("SELECT ts, kind, detail FROM discipline_events WHERE date = ? ORDER BY ts", (str(day),)).fetchall()
@@ -211,7 +212,7 @@ def check(cfg):
         print(f"   QQQ 5 分钟K 最早能拿到：{df.index[0] if df is not None and len(df) else err}")
         mm.close()
     print("② 交易账户（只读）…")
-    con = journal.connect()
+    con = store.connect()
     try:
         ft, ctx, accs = journal.open_trade_ctx(cfg, print, con)
         if ctx is None:

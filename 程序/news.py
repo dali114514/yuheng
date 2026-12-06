@@ -58,7 +58,8 @@ def research(cfg=None):
     codes = []
     try:
         import osutil
-        con = osutil.db_ro(HERE / "data" / "history.db")
+        import store
+        con = osutil.db_ro(store.HISTORY)
         codes = [r[0] for r in con.execute("SELECT DISTINCT code FROM bars_1d ORDER BY 1")]
         con.close()
     except Exception:

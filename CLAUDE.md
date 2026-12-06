@@ -246,7 +246,7 @@ arch -arm64 程序/.venv/bin/python 程序/<脚本>.py
 6. 已知的坑：
    - 开盘前，moomoo 快照里的 `prev_close_price` 是「上上个」收盘，`last_price` 才是最近一个收盘。`today.premarket_quotes` 已经处理，别的地方算盘前涨跌也要注意。
    - 用 `pkill -f` 关进程时，模式会匹配到自己这条命令。用 `pgrep -f "[P]ython.*程序/xxx[.]py" | xargs kill`。
-   - 程序里找 / 关进程用 `osutil.find_script` / `osutil.terminate`（三个系统都能用）；打开数据库只读用 `Path(x).resolve().as_uri() + "?mode=ro"`（`f"file:{x}"` 在 Windows 盘符路径上会出错）。
+   - 程序里找 / 关进程用 `osutil.find_script` / `osutil.terminate`（三个系统都能用）；数据库只读打开用 `osutil.db_ro(路径)`；库的路径和建表语句只写在 `store.py`（新表加在那里）。
    - 打开「玉衡5.0.app」会先关掉所有正在跑的程序进程再重开（`console.py → clean_start`）。测试控制台时要把它关掉，否则会把正在跑的程序全杀了。
    - 改了流程或打法，也要更新本文件和 `数据/Claude使用说明.md`。
 
@@ -261,6 +261,7 @@ arch -arm64 程序/.venv/bin/python 程序/<脚本>.py
 
 | 文件 | 作用 |
 | --- | --- |
+| store.py | 数据库：history.db / history_long.db / trading.db 的路径、全部建表语句、打开方式；`store.py --compact` 把老 K 线库换成省空间的格式 |
 | history.py | K 线库（history.db）抓取、回填 |
 | cold.py | 导出冷数据·数据面（股票文件夹、摘要、总览） |
 | news.py | 冷数据·信息面归档 |

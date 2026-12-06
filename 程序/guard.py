@@ -33,8 +33,6 @@ ET = osutil.ET
 HOT = BASE / "数据" / "热数据"
 STATUS = HERE / "data" / ".guard_status.json"
 LOG = BASE / "报告" / "纪律日志.txt"
-SCHEMA = """CREATE TABLE IF NOT EXISTS discipline_events (
-    date TEXT, ts TEXT, kind TEXT, code TEXT, detail TEXT, PRIMARY KEY (date, kind, code, detail))"""
 
 et_now = osutil.et_now
 cfg_all = osutil.load_cfg
@@ -64,7 +62,6 @@ def record(day, kind, code, detail):
         import store
         con = store.connect()
         try:
-            con.execute(SCHEMA)
             with con:
                 cur = con.execute("INSERT OR IGNORE INTO discipline_events VALUES (?,?,?,?,?)",
                                   (ds, dt.datetime.now().isoformat(timespec="seconds"), kind, code, detail))

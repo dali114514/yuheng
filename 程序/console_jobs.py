@@ -208,6 +208,8 @@ TOOLS = {
     "reddit":   ("维护", "散户热度", ("-c", _PRE + "import reddit_watch as RW; print('\\n\\n'.join(RW.snapshot_text(cfg, None, print)))"),
                  "Reddit 热度榜和自选股热度", False),
     "cold":     ("维护", "导出冷数据", ("cold.py",), "收盘复盘时自动", True),
+    "compact":  ("维护", "K 线库省空间", ("store.py", "--compact"),
+                 "把老的 K 线库（history.db、history_long.db）换成省空间的格式，数据一行不变；只要做一次，要几分钟，别在收盘复盘（美东 16:20）时点", True),
     "c2bt":     ("维护", "C2 回测", ("-c", "import sys; sys.path.insert(0, '程序'); import c2; d = c2.backtest(); print(c2.summary(d))"),
                  "全部有 1 分钟 K 的股票跑一遍 C1/C2/C3 规则", False),
     "intraday": ("收盘后", "日内策略库重算", ("intraday.py",),

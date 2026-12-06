@@ -30,9 +30,10 @@ import sys
 from pathlib import Path
 
 from stratlib_rules import Bars, FAMILIES, START, STRATEGIES, machine, roll_max, trailing_pct  # noqa: E402
+import store  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
-DB = HERE / "data" / "history.db"
+DB = store.HISTORY
 OUT_DIR = HERE / "data" / "策略库"
 VIX_FILE = HERE / "data" / "vix_daily.json"
 COST = 0.0003          # 单边成本（个股价差比 ETF 大，按 0.03% 算）；来回 0.06%

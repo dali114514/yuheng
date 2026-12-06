@@ -21,13 +21,15 @@ import os
 import sys
 from pathlib import Path
 
+import store
+
 HERE = Path(__file__).resolve().parent
 BASE = HERE.parent
-DB = HERE / "data" / "history.db"
+DB = store.HISTORY
 ROOT = BASE / "数据"
 COLD = ROOT / "冷数据" / "股票"
 C2_BY_CODE = HERE / "data" / ".c2_by_code.json"
-TABLES = {"1d": "bars_1d", "5m": "bars_5m", "1m": "bars_1m"}
+TABLES = store.BAR_TABLES
 HEAD = ["time_et", "open", "high", "low", "close", "volume", "session"]
 
 

@@ -26,6 +26,8 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "程序" / "data"
 sys.path.insert(0, str(ROOT / "程序"))
 import version  # noqa: E402
+import osutil  # noqa: E402
+import store  # noqa: E402
 VER = version.get()
 
 CODES = ["QQQ", "SPY"]
@@ -34,17 +36,14 @@ COST = 0.01          # 每笔正股成本，倍日线 ATR
 OUT_START = "2024-01-01"
 
 
-def _db(name):
-    import osutil
-    return osutil.db_ro(DATA / name)
 
 
 def load(code):
     parts = []
-    for db in ("history_long.db", "history.db"):
-        if not (DATA / db).exists():
+    for db in (store.LONG, store.HISTORY):
+        if not db.exists():
             continue
-        c = _db(db)
+        c = osutil.db_ro(db)
         try:
             pts = pd.read_sql("SELECT substr(ts,1,10) d, substr(ts,12) t, open, close FROM bars_1m WHERE code=? AND substr(ts,12) IN ({})"
                               .format(",".join("?" * len(TIMES))), c, params=[code] + TIMES)

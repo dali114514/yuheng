@@ -9,16 +9,15 @@
 研究范围：设置.json → 工作流 → 研究名单（留空 = moomoo 自选里全部美股 + 常用 ETF）。
 """
 import datetime as dt
-import sqlite3
 import time
 from pathlib import Path
 
 import pandas as pd
 import osutil
+import store
 
 HERE = Path(__file__).resolve().parent
-DB_PATH = HERE / "data" / "history.db"
-TABLES = {"1m": "bars_1m", "5m": "bars_5m", "1d": "bars_1d"}
+DB_PATH, TABLES = store.HISTORY, store.BAR_TABLES
 ALWAYS = ["QQQ", "SPY", "SOXX", "XLK", "SMH"]
 # 每天追加：往前取几天（周末 / 假期 / 某天没跑都能补上）
 DAILY_DAYS = {"1m": 4, "5m": 7, "1d": 30}
@@ -32,15 +31,7 @@ def big_list():
                                                      "TSLA", "AMD", "NFLX", "MU", "ARM", "INTC", "KO", "QQQ", "SPY"])}
 
 
-def connect(path=None):
-    p = Path(path) if path else DB_PATH
-    p.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(str(p), timeout=20)
-    con.execute("PRAGMA journal_mode=WAL;")
-    for t in TABLES.values():
-        con.execute(f"""CREATE TABLE IF NOT EXISTS {t} (code TEXT, ts TEXT, open REAL, high REAL, low REAL,
-                        close REAL, volume REAL, PRIMARY KEY (code, ts))""")
-    return con
+connect = store.bars      # 打开 K 线库（表结构在 store.py）
 
 
 def save(con, freq, code, df):

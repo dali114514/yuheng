@@ -47,16 +47,6 @@ def build(today=None, path=None, ai=True, cfg=None):
     a, b = str(mon), str(fri)
     con = store.connect(path)
     try:
-        for mod in ("journal", "guard", "engine"):
-            try:
-                m = __import__(mod)
-                for s in (getattr(m, "SCHEMA", None) if isinstance(getattr(m, "SCHEMA", None), str) else None,):
-                    if s:
-                        con.execute(s)
-                for s in (getattr(m, "SCHEMA", None) if isinstance(getattr(m, "SCHEMA", None), list) else []):
-                    con.execute(s)
-            except Exception:
-                pass
         L = [f"**周报 · {mon:%m-%d} – {fri:%m-%d}（美东）**"]
         F = []                                   # 给 AI 的事实
 

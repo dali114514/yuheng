@@ -38,9 +38,10 @@ HERE = Path(__file__).resolve().parent
 BASE = HERE.parent
 sys.path.insert(0, str(HERE))
 import osutil  # noqa: E402
+import store  # noqa: E402
 from engine_render import HOT, _p, in_zone, plot_analogs, render, zone_name, zones  # noqa: E402
 
-DB = HERE / "data" / "history.db"
+DB = store.HISTORY
 CACHE = HERE / "data" / "engine_cache.pkl"
 VERSION = 3
 
@@ -567,10 +568,6 @@ def judge(code, date=None, time_=None, cfg=None, log_call=True, out_dir=None):
 
 
 # ================================================================ 记录和事后评估
-SCHEMA = """CREATE TABLE IF NOT EXISTS engine_calls (
-    ts TEXT, date TEXT, t TEXT, code TEXT, n INTEGER, verdict TEXT, lean TEXT, sig INTEGER, price REAL, atr REAL,
-    long_shrunk REAL, short_shrunk REAL, long_lo REAL, short_lo REAL, n_analogs INTEGER,
-    r_long REAL, r_short REAL, evaluated INTEGER DEFAULT 0)"""
 
 
 def log_judgement(res):
@@ -578,7 +575,6 @@ def log_judgement(res):
         import store
         con = store.connect()
         try:
-            con.execute(SCHEMA)
             with con:
                 con.execute("INSERT INTO engine_calls (ts, date, t, code, n, verdict, lean, sig, price, atr, long_shrunk, short_shrunk, "
                             "long_lo, short_lo, n_analogs) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -597,7 +593,6 @@ def evaluate_calls(day, cfg=None):
     s = settings(cfg)
     con = store.connect()
     try:
-        con.execute(SCHEMA)
         rows = con.execute("SELECT rowid, code, t, atr FROM engine_calls WHERE date = ? AND evaluated = 0", (str(day),)).fetchall()
         done = 0
         for rid, code, t, A in rows:

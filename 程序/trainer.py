@@ -2,10 +2,10 @@
 """
 盘感训练：从历史 K 线库抽一段行情，遮住后面的K线，你先判断（做多 / 做空 / 不做 + 止损），再揭晓结果
 
-  · 一半以上的题目抽自规则引擎在历史上真正出过信号的位置（形态统计的 pattern_samples），其余随机抽
+  · 一部分题目抽自旧规则引擎留在 trading.db 里的历史信号位置（pattern_samples，只有老库才有），其余随机抽
   · 股票名和日期在揭晓前隐藏；价格换算成「最后一根收盘 = 100」，看不出是哪只票
   · 结果用和信号结果一样的规则判断：先到目标（默认 2 倍风险）还是先到止损
-  · 每道题存进 drills 表；统计页告诉你：整体准确率、你和规则引擎意见不同时谁对得多
+  · 每道题存进 drills 表；统计页告诉你：整体准确率、你和旧规则引擎意见不同时谁对得多
   · 题目只出在 Kill Zone 里、只用大盘股（设置.json → 盘感训练：Kill_Zone、大盘股名单，可以自己改）
       整体判断：判断时间点落在 Kill Zone 内；逐根入场：K 线照常一根根翻，但只有最新一根在 Kill Zone 里才能入场
   · 逐根入场（练入场点）：只给前一天的K线，当天从开盘起一根一根往后翻（「下一根」），
@@ -36,9 +36,6 @@ import store      # noqa: E402
 
 PORT = 8765
 VERSION = int(Path(__file__).stat().st_mtime)          # 控制台用它判断正在跑的是不是最新版
-SCHEMA = """CREATE TABLE IF NOT EXISTS drills (
-    drill_id TEXT PRIMARY KEY, ts TEXT, source TEXT, code TEXT, date TEXT, start TEXT, call TEXT, stop REAL, target REAL,
-    hit TEXT, mfe_r REAL, mae_r REAL, close_r REAL, rule_play TEXT, rule_dir TEXT, rule_hit TEXT, correct INTEGER)"""
 PENDING = {}
 DEFAULT_SET = {
     "Kill_Zone": ["09:30-11:00", "13:30-16:00"],          # 美东时间；纽约早盘 / 午后两段
@@ -65,15 +62,6 @@ def in_zone(ts, zones):
     """K线结束时间 ts 是否在 Kill Zone 里（9:35 结束的那根 = 9:30–9:35，算在 09:30 开始的区间里）。"""
     m = ts.hour * 60 + ts.minute
     return any(a < m <= b for a, b in zones)
-EXTRA_COLS = {"mode": "TEXT", "wait_bars": "INTEGER", "entry_px": "REAL", "r_result": "REAL"}
-
-
-def _ensure(con):
-    con.execute(SCHEMA)
-    have = {r[1] for r in con.execute("PRAGMA table_info(drills)")}
-    for c, t in EXTRA_COLS.items():
-        if c not in have:
-            con.execute(f"ALTER TABLE drills ADD COLUMN {c} {t}")
 
 
 def _days(code):
@@ -366,7 +354,6 @@ def answer_step(did, call, stop=None, target=None):
                    rule_hit=(f"{rr_['R']:+.2f}R" if rr_ and rr_.get("R") is not None else cr["phase"]))
     con = store.connect()
     try:
-        _ensure(con)
         with con:
             cols = list(row)
             con.execute(f"INSERT OR REPLACE INTO drills ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
@@ -432,7 +419,6 @@ def answer(did, call, stop=None, target=None):
     row["mode"] = "judge"
     con = store.connect()
     try:
-        _ensure(con)
         with con:
             cols = list(row)
             con.execute(f"INSERT OR REPLACE INTO drills ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
@@ -453,7 +439,6 @@ def answer(did, call, stop=None, target=None):
 def stats():
     con = store.connect()
     try:
-        _ensure(con)
         rows = con.execute("SELECT call, hit, rule_dir, rule_hit, source FROM drills WHERE COALESCE(mode, 'judge') = 'judge'").fetchall()
         st = con.execute("SELECT call, hit, wait_bars, r_result, mae_r FROM drills WHERE mode = 'step'").fetchall()
         sc = con.execute("SELECT call, hit, wait_bars, r_result, mae_r, rule_dir, rule_hit FROM drills WHERE mode = 'c2'").fetchall()

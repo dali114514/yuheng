@@ -27,9 +27,10 @@ HERE = Path(__file__).resolve().parent
 BASE = HERE.parent
 sys.path.insert(0, str(HERE))
 import osutil  # noqa: E402
+import store  # noqa: E402
 ET = ZoneInfo("America/New_York")
 INDEX = BASE / "数据" / "冷数据" / "信息面" / ".index"
-TRADING_DB = HERE / "data" / "trading.db"
+TRADING_DB = store.TRADING
 MIN_DAYS = 40
 
 DEFAULTS = {

@@ -58,7 +58,8 @@ def prev_day_levels(codes):
     out = {}
     try:
         import osutil
-        con = osutil.db_ro(HERE / "data" / "history.db")
+        import store
+        con = osutil.db_ro(store.HISTORY)
         today = str(dt.datetime.now(ET).date())
         for c in codes:
             r = con.execute("SELECT high, low FROM bars_1d WHERE code = ? AND ts < ? ORDER BY ts DESC LIMIT 1", (c, today)).fetchone()

@@ -29,7 +29,8 @@ def _trade_ctx(cfg):
     if time.time() - _CTX["err_t"] < 20:
         return None, None, "OpenD 刚才连不上，20 秒后再试"
     import journal
-    con = journal.connect()
+    import store
+    con = store.connect()
     try:
         ft, ctx, accs = journal.open_trade_ctx(cfg, lambda *a: None, con)
     finally:

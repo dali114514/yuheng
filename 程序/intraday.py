@@ -40,10 +40,10 @@ import pandas as pd
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import c2  # noqa: E402
+import store  # noqa: E402
 from optmodel import DTE_TRADING, HALF_SPREAD, YEAR_MIN, bs, opt_ret, option_return, years_left  # noqa: E402,F401
 
-DB = HERE / "data" / "history.db"
-DB_LONG = HERE / "data" / "history_long.db"
+DB, DB_LONG = store.HISTORY, store.LONG
 OUT = HERE / "data" / "日内策略库"
 SPLIT = "2024-01-01"
 ENTRY_FROM, ENTRY_TO = 9 * 60 + 36, 11 * 60      # 信号K结束时间 ≥ 9:36；成交（下一根开盘）不晚于 11:00

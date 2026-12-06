@@ -20,27 +20,8 @@ import re
 
 import store
 
-SCHEMA = [
-    """CREATE TABLE IF NOT EXISTS fills (
-        deal_id TEXT PRIMARY KEY, acc_id TEXT, ts TEXT, code TEXT, name TEXT, side TEXT, qty REAL, price REAL,
-        order_id TEXT, status TEXT)""",
-    """CREATE TABLE IF NOT EXISTS trades (
-        trade_id TEXT PRIMARY KEY, date TEXT, contract TEXT, underlying TEXT, kind TEXT, opt_type TEXT, strike REAL,
-        expiry TEXT, direction TEXT, open_ts TEXT, close_ts TEXT, qty REAL, avg_open REAL, avg_close REAL,
-        pnl REAL, hold_min REAL, signal_id TEXT, tag TEXT, plan_note TEXT, your_reason TEXT)""",
-    """CREATE TABLE IF NOT EXISTS daily_plan (
-        date TEXT PRIMARY KEY, ts TEXT, bias TEXT, max_trades INTEGER, text TEXT)""",
-    "CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)",
-]
 FIRMS = ["NONE", "FUTUAU", "FUTUINC", "FUTUSG", "FUTUSECURITIES", "FUTUCA", "FUTUMY", "FUTUJP"]
 OPT = re.compile(r"^([A-Z]+)(\d{6})([CP])(\d+)$")
-
-
-def connect(path=None):
-    con = store.connect(path)
-    for s in SCHEMA:
-        con.execute(s)
-    return con
 
 
 def parse(code):
@@ -148,7 +129,7 @@ def open_trade_ctx(cfg, log, con):
 
 def sync_fills(cfg, log=print, days=7):
     """把最近 days 天的成交存进 fills（数据库里还没有成交时拉 90 天）。返回 (新增笔数, 说明)。"""
-    con = connect()
+    con = store.connect()
     try:
         if con.execute("SELECT COUNT(*) FROM fills").fetchone()[0] == 0:
             days = 90
@@ -193,7 +174,7 @@ def sync_fills(cfg, log=print, days=7):
 # ---------------------------------------------------------------- 合并成交易
 def build_trades(path=None):
     """用全部成交重建 trades 表（你写的「原因」会保留）。"""
-    con = connect(path)
+    con = store.connect(path)
     try:
         reasons = dict(con.execute("SELECT trade_id, your_reason FROM trades WHERE your_reason IS NOT NULL").fetchall())
         fills = con.execute("SELECT deal_id, ts, code, side, qty, price FROM fills "
@@ -288,7 +269,7 @@ def save_plan(day, text, path=None):
         "中性" if re.search(r"中性|震荡|观望", text) else None
     m = re.search(r"(?:最多|不超过|上限)\s*(\d+)\s*(?:笔|单|次)", text)
     mx = int(m.group(1)) if m else None
-    con = connect(path)
+    con = store.connect(path)
     try:
         with con:
             con.execute("INSERT OR REPLACE INTO daily_plan VALUES (?, ?, ?, ?, ?)",
@@ -299,7 +280,7 @@ def save_plan(day, text, path=None):
 
 
 def get_plan(day, path=None):
-    con = connect(path)
+    con = store.connect(path)
     try:
         r = con.execute("SELECT bias, max_trades, text, ts FROM daily_plan WHERE date = ?", (str(day),)).fetchone()
         return dict(bias=r[0], max_trades=r[1], text=r[2], ts=r[3]) if r else None
@@ -313,7 +294,7 @@ def set_reason(text, path=None):
     if not m:
         return "格式：原因 代码 你的原因（例如：原因 NVDA 看到突破忍不住追了）"
     key, why = m.group(1).upper(), m.group(2).strip()
-    con = connect(path)
+    con = store.connect(path)
     try:
         r = con.execute("SELECT trade_id, contract, date FROM trades WHERE (underlying = ? OR contract = ?) "
                         "ORDER BY (your_reason IS NULL) DESC, open_ts DESC LIMIT 1", (key, key)).fetchone()

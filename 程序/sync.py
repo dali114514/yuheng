@@ -25,6 +25,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+import store
+
 HERE = Path(__file__).resolve().parent
 BASE = HERE.parent
 DATA = HERE / "data"
@@ -133,8 +135,8 @@ def run(cfg, full=False, log=lambda *a: None):
         return f"✗ E 盘同步失败：{why}（下一轮再试，数据都还在 Mac 上）"
     sent, nbytes, errs, main_ok = 0, 0, [], False
     t0 = time.time()
-    dbs = [("data/trading.db", DATA / "trading.db")]
-    hist = DATA / "history.db"
+    dbs = [("data/trading.db", store.TRADING)]
+    hist = store.HISTORY
     lan = _host(s)[1] == "局域网"
     if hist.exists() and (lan or s.get("历史库外网也同步")) and (full or not st.get("history_mtime") or
                           (_db_mtime(hist) != st.get("history_mtime") and time.time() - st.get("history_at", 0) > 20 * 3600)):

@@ -631,16 +631,12 @@ def write_hot(day, now, results, recent):
 
 
 # ================================================================ 记录和收盘评估
-SCHEMA = """CREATE TABLE IF NOT EXISTS pattern_live (
-    date TEXT, t TEXT, code TEXT, frame TEXT, name TEXT, dir INTEGER, grade TEXT, price REAL, stop_usd REAL,
-    notified INTEGER, f15 REAL, PRIMARY KEY (date, t, code, frame, name))"""
 
 
 def record(day, code, e, notified):
     import store
     con = store.connect()
     try:
-        con.execute(SCHEMA)
         with con:
             con.execute("INSERT OR IGNORE INTO pattern_live (date, t, code, frame, name, dir, grade, price, stop_usd, notified) "
                         "VALUES (?,?,?,?,?,?,?,?,?,?)", (str(day), e["t"], code, e["frame"], e["name"], e["dir"], e["grade"],
@@ -654,7 +650,6 @@ def evaluate_day(day, bars_of, atr_of):
     import store
     con = store.connect()
     try:
-        con.execute(SCHEMA)
         rows = con.execute("SELECT t, code, frame, name, dir, price FROM pattern_live WHERE date = ? AND f15 IS NULL",
                            (str(day),)).fetchall()
     finally:

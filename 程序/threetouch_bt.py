@@ -32,6 +32,7 @@ import pandas as pd
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import history   # noqa: E402
+import store     # noqa: E402
 
 LONG = HERE / "data" / "history_long.db"
 COST = 0.01
@@ -210,7 +211,7 @@ def run_code(args):
 
 
 def run(tfs=(15, 5), codes=None):
-    dbp = LONG if LONG.exists() else history.DB_PATH
+    dbp = LONG if LONG.exists() else store.HISTORY
     if not dbp.exists():
         return []
     import osutil

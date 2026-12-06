@@ -223,15 +223,11 @@ def today():
         res["risk"] = f"今日盈亏：读不到（{e}）"
     con = store.connect()
     try:
-        import journal
-        journal.connect().close()
         tr = con.execute("SELECT contract, direction, open_ts, close_ts, qty, pnl, tag, your_reason, plan_note FROM trades "
                          "WHERE date = ? ORDER BY open_ts", (str(day),)).fetchall()
         res["trades"] = [dict(c=t[0], dir=t[1], open=(t[2] or "")[11:16], close=(t[3] or "")[11:16], qty=t[4], pnl=t[5],
                               tag=t[6], reason=t[7], note=t[8]) for t in tr]
         try:
-            import engine
-            con.execute(engine.SCHEMA)
             res["calls"] = [dict(t=r[0], code=r[1], v=r[2], px=r[3]) for r in con.execute(
                 "SELECT t, code, verdict, price FROM engine_calls WHERE date = ? ORDER BY ts DESC LIMIT 8", (str(day),))]
         except Exception:
@@ -311,7 +307,6 @@ def settings_save(path, value):
         import store
         con = store.connect()
         try:
-            con.execute("CREATE TABLE IF NOT EXISTS param_changes (ts TEXT, key TEXT, old TEXT, new TEXT, reason TEXT)")
             with con:
                 con.execute("INSERT INTO param_changes VALUES (?,?,?,?,?)", (dt.datetime.now().isoformat(timespec="seconds"),
                             path, json.dumps(old, ensure_ascii=False), json.dumps(value, ensure_ascii=False), "控制台"))

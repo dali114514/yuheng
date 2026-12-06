@@ -21,8 +21,9 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import osutil  # noqa: E402
 import history   # noqa: E402
+import store     # noqa: E402
 
-LONG = HERE / "data" / "history_long.db"
+LONG = store.LONG
 START = dt.date(2019, 1, 2)
 ET = ZoneInfo("America/New_York")
 QUIET = [(560, 670), (970, 1010)]           # 美东分钟：9:20–11:10、16:10–16:50 暂停

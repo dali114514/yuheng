@@ -31,9 +31,6 @@ STATUS = DATA / ".c2_status.json"
 BT_CACHE = DATA / ".c2_backtest.json"
 DEFAULT = {"模式": "影子", "观察名单": [],
            "说明": "C1/C2/C3 打法盘中监测（1 分钟图，开盘到 11:00）。模式：关 / 影子（只记录，控制台显示）/ 提醒（入场时弹通知）。观察名单留空 = 大盘股名单。"}
-SCHEMA = """CREATE TABLE IF NOT EXISTS c2_live (
-    date TEXT, code TEXT, ts TEXT, phase TEXT, dir TEXT, entry REAL, stop REAL, target REAL, reasons TEXT,
-    ai_stance TEXT, ai_reason TEXT, r_result REAL, hit TEXT, PRIMARY KEY (date, code, phase))"""
 
 cfg_all = osutil.load_cfg
 et_now = osutil.et_now
@@ -119,7 +116,6 @@ class Feed:
 def record(day, code, st, ai=None):
     con = store.connect()
     try:
-        con.execute(SCHEMA)
         with con:
             con.execute("INSERT OR IGNORE INTO c2_live (date, code, ts, phase, dir, entry, stop, target, reasons, ai_stance, ai_reason) "
                         "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
@@ -356,7 +352,6 @@ def evaluate_today(cfg, feed, day):
     """收盘后：用当天完整的 1 分钟K算每个入场信号的结果。"""
     con = store.connect()
     try:
-        con.execute(SCHEMA)
         rows = con.execute("SELECT code FROM c2_live WHERE date = ? AND phase = '入场' AND r_result IS NULL", (str(day),)).fetchall()
     finally:
         con.close()
@@ -402,7 +397,7 @@ def refresh_backtest(cfg):
 def _hist_has_today(day):
     if osutil.load_json(DATA / ".history_done.json").get("day") == str(day):
         return True
-    p = DATA / "history.db"
+    p = store.HISTORY
     if not p.exists():
         return False
     try:

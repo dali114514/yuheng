@@ -29,6 +29,7 @@ import c2        # noqa: E402
 import ladder    # noqa: E402
 import osutil    # noqa: E402
 import patterns  # noqa: E402
+import store     # noqa: E402
 from dash_verdict import near_r, pos_label, pos_levels, preopen_strat, set_strategy, strat_opts, verdict  # noqa: E402
 
 PORT = 8767
@@ -149,7 +150,7 @@ def _hist_day(code, day):
 
 
 def last_hist_day():
-    p = HERE / "data" / "history.db"
+    p = store.HISTORY
     if not p.exists():
         return None
     con = osutil.db_ro(p)
