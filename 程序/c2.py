@@ -109,9 +109,12 @@ def scan(bars, atr_d, cfg=None, s=None, prev_close=None):
                 return out
             ext = max(ext, h[i]) if d == 1 else min(ext, l[i])
             hit_vw = (l[i] <= vw[i] + tol) if d == 1 else (h[i] >= vw[i] - tol)
-            hit_fvg = fvg is not None and ((l[i] <= fvg[1]) if d == 1 else (h[i] >= fvg[0]))
+            hit_fvg = i > k + 1 and fvg is not None and ((l[i] <= fvg[1]) if d == 1 else (h[i] >= fvg[0]))
             if hit_vw or (s["回踩区域"] == "VWAP或FVG" and hit_fvg):
                 touched, c2_ext, wait = i, (l[i] if d == 1 else h[i]), 0
+                if (c2_ext - c1_origin) * d <= 0:
+                    out.update(phase="作废", reasons=[f"回调越过 C1 起点 {c1_origin:.2f}，这一波作废"])
+                    return out
                 out.update(phase="回踩中", touch_t=f"{bars.index[i]:%H:%M}", c1_ext=float(ext),
                            reasons=[f"{bars.index[i]:%H:%M} 回踩到{'VWAP' if hit_vw else 'FVG'}，碰到那一根不进，等确认组合"])
             continue
