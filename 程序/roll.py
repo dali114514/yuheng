@@ -30,6 +30,7 @@ DEFAULT = {"止损_每张权利金": 0.5, "试仓止损比例": 0.5, "试仓时�
            "接近止损_R": -0.7, "同时试仓最多": 3, "连亏停手笔数": 3}
 _LOCK = threading.Lock()
 _ST = {"ctx": None, "ft": None, "accs": None, "t": 0.0, "v": None, "err_t": 0.0}
+_PREV = {"day": None, "map": {}, "fail": {}}
 
 
 def settings():
@@ -43,11 +44,8 @@ def settings():
 
 
 def _num(x):
-    try:
-        v = float(x)
-        return v if v == v else 0.0
-    except Exception:
-        return 0.0
+    import osutil
+    return osutil.num(x)
 
 
 def _ctx(cfg):
@@ -136,7 +134,7 @@ def rounds(deals):
     return start, closed
 
 
-def _hm(ts):
+def _hhmm(ts):
     s = str(ts)
     return s[11:16] if len(s) >= 16 else ""
 
@@ -212,12 +210,11 @@ def judge(p, s, now, start, bars_fn, plan_dirs):
         state, lvl, act = "试仓", "info", f"{R:+.1f}R，离「走出来」还差 {need:.1f}R{tl}；止损 {stop:.2f} 不动"
     return dict(code=p["code"], und=und, kind=info["kind"], opt=info["opt_type"], strike=info["strike"], expiry=info["expiry"],
                 dir=direction, qty=qty, cost=round(cost, 3), now=round(px, 3), stop=round(stop, 3), R=round(R, 2), pl=round(p["pl"], 2),
-                held=None if held is None else round(held), since=_hm(st_ts), state=state, lvl=lvl, act=act, flags=flags,
+                held=None if held is None else round(held), since=_hhmm(st_ts), state=state, lvl=lvl, act=act, flags=flags,
                 und_px=upx, und_vwap=None if uvw is None else round(uvw, 2), vwap_ok=vs)
 
 
-SCHEME_NAMES = {"one": "只做 1 张", "risk100": "每笔风险 $100", "risk200": "每笔风险 $200", "risk300": "每笔风险 $300",
-                "pyramid": "金字塔加仓", "scale": "分批出场", "roll": "广撒网滚仓"}
+from osutil import SCHEME_NAMES  # noqa: E402
 
 
 def plan_chips(plan, day):
@@ -276,7 +273,36 @@ def snapshot(bars_fn=None, max_age=5):
             _ST.update(t=time.time(), v=out)
             return out
         import risk
-        res = risk.compute([dict(code=p["code"], qty=p["qty"], today_pl_val=p["today_pl_val"]) for p in pos], deals, {})
+        pos_in = [dict(code=p["code"], qty=p["qty"], today_pl_val=p["today_pl_val"]) for p in pos]
+        if _PREV["day"] != now.date():
+            _PREV.update(day=now.date(), map={}, fail={})
+        res = risk.compute(pos_in, deals, _PREV["map"])
+        now_t = time.time()
+        need = [c for c in res["missing"] if c not in _PREV["map"] and now_t - _PREV["fail"].get(c, 0.0) >= 60]
+        if need:
+            got = set()
+            try:
+                import stocks
+                mm = stocks.Moomoo(cfg.get("moomoo") or {}, lambda *a, **k: None)
+                if mm.ok:
+                    try:
+                        ret, d = mm.ctx.get_market_snapshot(need)
+                        if ret == mm.ft.RET_OK:
+                            for _, r in d.iterrows():
+                                code_ = str(r["code"])
+                                v = _num(r.get("prev_close_price"))
+                                if v > 0:
+                                    _PREV["map"][code_] = v
+                                    _PREV["fail"].pop(code_, None)
+                                    got.add(code_)
+                    finally:
+                        mm.close()
+            except Exception:
+                pass
+            for c in need:
+                if c not in got:
+                    _PREV["fail"][c] = now_t
+            res = risk.compute(pos_in, deals, _PREV["map"])
         start, closed = rounds(deals)
         streak = 0
         for _, _, pl in reversed(closed):
@@ -314,7 +340,7 @@ def snapshot(bars_fn=None, max_age=5):
                 al.append(dict(lvl="warn", text=f"{r['und']}：{r['act']}"))
         out.update(ok=True, total=round(res["total"], 2), open_pl=round(res["open_pl"], 2), closed_pl=round(res["closed_pl"], 2),
                    n_trades=res["n_trades"], positions=rows, alerts=al, streak=streak, limit=ml,
-                   closed=[dict(t=_hm(t), code=c.replace("US.", ""), pl=round(pl, 2)) for t, c, pl in closed[-8:]],
+                   closed=[dict(t=_hhmm(t), code=c.replace("US.", ""), pl=round(pl, 2)) for t, c, pl in closed],
                    rules=s, plan_chips=plan_chips(plan, sday), plan_locked=(plan or {}).get("状态") == "已锁定")
         _ST.update(t=time.time(), v=out)
         return out

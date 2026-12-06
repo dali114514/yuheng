@@ -26,8 +26,9 @@ HERE = Path(__file__).resolve().parent
 BASE = HERE.parent
 sys.path.insert(0, str(HERE))
 import c2        # noqa: E402
-import patterns  # noqa: E402
 import ladder    # noqa: E402
+import osutil    # noqa: E402
+import patterns  # noqa: E402
 
 PORT = 8767
 VERSION = int(Path(__file__).stat().st_mtime)
@@ -51,21 +52,13 @@ CHEAT = {
 }
 
 
-def cfg_all():
-    try:
-        return json.loads((BASE / "设置.json").read_text(encoding="utf-8"))
-    except Exception:
-        return {}
-
-
-def et_now():
-    return dt.datetime.now(ET)
+cfg_all = osutil.load_cfg
+et_now = osutil.et_now
 
 
 def market_open(n=None):
     n = n or et_now()
-    m = n.hour * 60 + n.minute
-    return n.weekday() < 5 and 570 <= m <= 961
+    return osutil.market_open(n, end_min=osutil.market_close_min(n.date()) + 2)
 
 
 # ================================================================ 名单
@@ -106,21 +99,41 @@ class Live:
     def __init__(self):
         self.feed, self.codes, self.cache, self.lock = None, set(), {}, threading.Lock()
 
+    def close(self):
+        with self.lock:
+            if self.feed is not None:
+                self.feed.close()
+            self.feed, self.codes, self.cache = None, set(), {}
+
     def bars(self, code):
         with self.lock:
             hit = self.cache.get(code)
             if hit and time.time() - hit[0] < 8:
                 return hit[1]
-            if self.feed is None or not self.feed.ok or code not in self.codes:
+            if self.feed is None or not self.feed.ok:
                 import c2watch
                 want = set(self.codes) | {code, "QQQ"}
                 if self.feed is not None:
                     self.feed.close()
                 self.feed = c2watch.Feed(cfg_all(), sorted(want))
-                self.codes = want
+                self.codes = want if self.feed.ok else set()
+            elif code not in self.codes:
+                try:
+                    ret, _ = self.feed.mm.ctx.subscribe(["US." + code], [self.feed.mm.ft.SubType.K_1M], subscribe_push=False)
+                except Exception:
+                    self.feed.close()
+                    self.feed, self.codes = None, set()
+                    return None
+                if ret == self.feed.mm.ft.RET_OK:
+                    self.codes.add(code)
             if not self.feed.ok:
                 return None
-            b = self.feed.bars(code, et_now())
+            try:
+                b = self.feed.bars(code, et_now())
+            except Exception:
+                self.feed.close()
+                self.feed, self.codes = None, set()
+                return None
             self.cache[code] = (time.time(), b)
             return b
 
@@ -135,10 +148,12 @@ def _hist_day(code, day):
 
 
 def last_hist_day():
-    import sqlite3
-    con = sqlite3.connect(Path(HERE / 'data' / 'history.db').resolve().as_uri() + "?mode=ro", uri=True)
+    p = HERE / "data" / "history.db"
+    if not p.exists():
+        return None
+    con = osutil.db_ro(p)
     try:
-        r = con.execute("SELECT substr(ts,1,10) d FROM bars_1m WHERE code='QQQ' AND ts LIKE '% 15:59:00' ORDER BY ts DESC LIMIT 1").fetchone()
+        r = con.execute("SELECT substr(ts,1,10) d FROM bars_1m WHERE code='QQQ' AND (ts LIKE '% 15:59:00' OR ts LIKE '% 12:59:00') ORDER BY ts DESC LIMIT 1").fetchone()
     finally:
         con.close()
     return r[0] if r else None
@@ -238,7 +253,6 @@ def analyze(code, b, day, qb, plan, items, recent=15):
         lines.append(f"今天的计划：{it.get('方向')}，入场「{it.get('入场') or ''}」，认错价 {it.get('认错价')}")
     elif plan:
         lines.append("不在今天的观察名单里：按纪律只看不做")
-    tmin = b.index[-1].hour * 60 + b.index[-1].minute
     lad = ladder.rows(b, a)
     summ = ""                                     # 由 detail() 填成结论卡的那句话
     return dict(c2_reason=(st.get("reasons") or [""])[0], ladder=lad, summary=summ, events=events, lines=lines, box=box, c2=dict(phase=st["phase"], dir=st.get("dir"), entry=st.get("entry"),
@@ -370,7 +384,7 @@ def pos_levels(p, strat, und_px, near):
         e, sp, tp = tr["entry"], tr["stop_px"], tr.get("tgt_px")
         risk = abs(e - sp)
         ls = (und_px - sp) * d / risk if risk else None                   # 离止损还有几 R
-        lt = ((tp - und_px) * d / abs(tp - e)) if (tp is not None and tp != e) else None
+        lt = ((tp - und_px) * d / risk) if (tp is not None and risk) else None
         out.update(src=f"按选定策略（{tr['name']}，{tr['stop_name']} / {tr['tgt_name']}）", stop=sp, tgt=tp, unit="正股",
                    left_stop=None if ls is None else round(ls, 2), left_tgt=None if lt is None else round(lt, 2),
                    opt_stop=(tr.get("opt") or {}).get("stop"), opt_tgt=(tr.get("opt") or {}).get("tgt"))
@@ -438,10 +452,9 @@ def overview(q):
                        side=1 if px > vw[-1] else -1, dist=(px - vw[-1]) / r["atr"] if r.get("atr") else None,
                        spark=[round(float(x), 3) for x in c[-60:]], plan=(items.get(code) or {}).get("方向"))
             if code != "QQQ" and r.get("atr"):
-                res = patterns.live(code, b, r["atr"], qb, items.get(code), (items.get(code) or {}).get("方向") if plan else "双向",
-                                    None, (r["ph"], r["pl"]), cfg_all())
+                box = patterns.current_box(h, l, r["atr"], patterns.settings(cfg_all())) if len(b) >= 6 else None
                 st = c2.scan(b, r["atr"], cfg=cfg_all(), prev_close=r["pc"])
-                lite = dict(atr=r["atr"], refs=r, vwap=vw, box=res.get("box"), c2_reason=(st.get("reasons") or [""])[0],
+                lite = dict(atr=r["atr"], refs=r, vwap=vw, box=box, c2_reason=(st.get("reasons") or [""])[0],
                             c2=dict(phase=st["phase"], dir=st.get("dir"), entry=st.get("entry"), stop=st.get("stop"), target=st.get("target"),
                                     trig_t=st.get("trig_t"), trig_idx=st.get("trig_idx")))
                 vd = verdict(code, b, lite, qb, plan, items, live, options_of(code, px, refresh=False) if live else None,
@@ -542,7 +555,7 @@ def flow_of(code, fetch=True):
 
 
 def warm(codes_fn):
-    """盘中后台每 5 分钟把名单里每只的期权数据刷新一遍（界面打开时就不用等）。"""
+    """盘中后台每 5 分钟把名单里每只的期权数据刷新一遍（界面打开时就不用等）。收盘后自动关掉行情连接。"""
     while True:
         try:
             if market_open():
@@ -551,6 +564,9 @@ def warm(codes_fn):
                     if b is not None and len(b):
                         options_of(c, float(b.close.iloc[-1]))
                     time.sleep(2)
+            elif LIVE.feed is not None:
+                with OLOCK:
+                    LIVE.close()
         except Exception:
             pass
         time.sleep(60)
@@ -724,11 +740,10 @@ def card_info(code, day):
 
 def scorecard_add(d):
     """盯盘界面「记一张」（只限本机、只在盘中）：你填的 + 程序在这一刻自动算的客观项。"""
-    import today
     import scorecard
     if not market_open():
         raise ValueError("只在盘中（9:30–16:00）记：卡要留下单那一刻的情况")
-    day = str(today.session_day())
+    day = str(et_now().date())
     code = str(d.get("代码") or "").upper()
     if not code:
         raise ValueError("没有股票代码")
@@ -898,12 +913,34 @@ def ts_url():
     return url
 
 
+def _host_ok(host_hdr):
+    """防 DNS 重绑定：只认本机地址；开了共享时，再认 Tailscale IP 和 .ts.net 机器名。"""
+    if not host_hdr or any(ch in host_hdr for ch in ("@", "/", "\\", " ", "\t", "\r", "\n")):
+        return False
+    try:
+        from urllib.parse import urlsplit
+        h = (urlsplit("//" + host_hdr).hostname or "").lower()
+    except Exception:
+        return False
+    if h in ("127.0.0.1", "localhost", "::1"):
+        return True
+    if not share_on():
+        return False
+    if h.endswith(".ts.net"):
+        return True
+    try:
+        a = ipaddress.ip_address(h.split("%")[0])
+        return any(a in n for n in TS_NETS)
+    except Exception:
+        return False
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
     def _ok(self):
-        if allowed(self.client_address[0]):
+        if allowed(self.client_address[0]) and _host_ok(self.headers.get("Host")):
             return True
         self._send(403, {"error": "只对本机和 Tailscale 共享的设备开放"})
         return False
@@ -918,6 +955,7 @@ class H(BaseHTTPRequestHandler):
         b = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False, default=lambda x: None if x != x else str(x)).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(b)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(b)
@@ -931,13 +969,14 @@ class H(BaseHTTPRequestHandler):
             if u.path in ("/", "/index.html"):
                 import version
                 self._send(200, version.page(HERE / "dash.html"), "text/html; charset=utf-8")
-            elif u.path in ("/cyber.css", "/cyber.js", "/yuheng.css"):
+            elif u.path in ("/cyber.js", "/yuheng.css"):
                 self._send(200, (HERE / u.path[1:]).read_bytes(),
                            "text/css; charset=utf-8" if u.path.endswith(".css") else "application/javascript; charset=utf-8")
             elif u.path.startswith("/brand/"):          # 玉衡标志素材（只认 brand 目录下的文件名）
                 name = u.path.removeprefix("/brand/")
-                f = HERE / "brand" / name
-                if "/" in name or ".." in name or not f.is_file():
+                brand = (HERE / "brand").resolve()
+                f = (brand / name).resolve()
+                if "/" in name or "\\" in name or ".." in name or f.parent != brand or not f.is_file():
                     return self._send(404, {"error": "not found"})
                 self._send(200, f.read_bytes(), "image/png" if name.endswith(".png") else "image/x-icon")
             elif u.path == "/api/version":
@@ -990,6 +1029,8 @@ class H(BaseHTTPRequestHandler):
                 except ValueError as e:
                     return self._send(400, {"error": str(e)})
             if self.path == "/api/watch":
+                if not self._local():
+                    return self._send(403, {"error": "只能在本机改观察名单"})
                 import today
                 return self._send(200, {"watch": set_watch(today.session_day(), d.get("codes") or [])})
             self._send(404, {"error": "not found"})

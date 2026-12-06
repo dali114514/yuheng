@@ -9,18 +9,26 @@
 """
 from __future__ import annotations
 
+import datetime as dt
+import json
 import os
 import re
 import signal
+import socket
+import sqlite3
+import ssl
 import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 IS_MAC = sys.platform == "darwin"
 IS_WIN = sys.platform.startswith("win")
 HERE = Path(__file__).resolve().parent
+BASE = HERE.parent
+ET = ZoneInfo("America/New_York")
 SOUND = HERE / "sounds" / "alert.mp3"
 
 try:
@@ -279,8 +287,9 @@ def popup(title, msg, critical=True, sound=None):
                           "end tell"]
                 args = ["osascript", "-e", "on run argv"] + sum([["-e", x] for x in script], []) + ["-e", "end run", title, msg]
                 subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            t = msg.replace('"', "'")[:200]
-            subprocess.Popen(["osascript", "-e", f'display notification "{t}" with title "{title}"'],
+            subprocess.Popen(["osascript", "-e", "on run argv",
+                              "-e", "display notification (item 2 of argv) with title (item 1 of argv)",
+                              "-e", "end run", title, msg[:200]],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         elif IS_WIN:
             if critical:
@@ -295,3 +304,214 @@ def popup(title, msg, critical=True, sound=None):
     print(f"[{'弹窗' if critical else '通知'}] {title}：{msg}", flush=True)
     if sound:
         play_sound()
+
+
+# ================================================================ 通用小工具
+
+def et_now():
+    """美东当前时间。"""
+    return dt.datetime.now(ET)
+
+
+def load_cfg(base=None):
+    """纯读取 设置.json（绝不写回文件）；缺文件或格式错返回 {}。"""
+    try:
+        return json.loads(((Path(base) if base else BASE) / "设置.json").read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def hm_to_min(s):
+    """'09:30' → 570（从午夜算起的分钟数）。"""
+    h, m = str(s).split(":")
+    return int(h) * 60 + int(m)
+
+
+def db_ro(path, timeout=20):
+    """以只读方式打开 SQLite 数据库。"""
+    return sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=timeout)
+
+
+def ssl_ctx():
+    """带 certifi 根证书的 HTTPS 上下文。"""
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return ssl.create_default_context()
+
+
+def load_json(path, default=None):
+    """读取 JSON 文件；失败返回 default（默认 {}）。"""
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except Exception:
+        return {} if default is None else default
+
+
+SCHEME_NAMES = {"one": "只做 1 张", "risk100": "每笔风险 $100", "risk200": "每笔风险 $200", "risk300": "每笔风险 $300",
+                "pyramid": "金字塔加仓", "scale": "分批出场", "roll": "广撒网滚仓"}
+
+
+def save_json(path, obj, default=None):
+    """原子写入 JSON 文件（自动建父目录）。"""
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(obj, ensure_ascii=False, indent=2, default=default)
+    tmp = p.with_name(f".{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, p)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+def num(x):
+    """安全转成 float；NaN 或转换失败返回 0.0。"""
+    try:
+        v = float(x)
+        return v if v == v else 0.0
+    except Exception:
+        return 0.0
+
+
+def port_open(host, port, timeout=1.5):
+    """TCP 端口是否可连。"""
+    try:
+        with socket.create_connection((host, int(port)), timeout=timeout):
+            return True
+    except Exception:
+        return False
+
+
+def clip(s, n):
+    """压缩空白并截断到 n 个字符。"""
+    s = re.sub(r"\s+", " ", s or "").strip()
+    return s if len(s) <= n else s[: n - 1] + "…"
+
+
+# ================================================================ 美股交易日历（moomoo 缓存 + 兜底）
+
+CAL_FILE = HERE / "data" / ".trading_days.json"
+_CAL_LOCK = threading.Lock()
+_CAL_MEM: dict[str, dict] = {}
+_CAL_FAIL_AT: dict[str, float] = {}
+
+
+def _parse_cal_entry(raw, year):
+    """兼容新版 {days, complete, fetched_at} 与旧版 {日期: 类型} 缓存格式。"""
+    if not isinstance(raw, dict) or not raw:
+        return None
+    if isinstance(raw.get("days"), dict):
+        days = {str(k)[:10]: str(v).upper() for k, v in raw["days"].items() if len(str(k)) >= 10}
+        fetched_at = float(raw.get("fetched_at") or 0.0)
+    else:
+        days = {str(k)[:10]: str(v).upper() for k, v in raw.items() if len(str(k)) >= 10}
+        fetched_at = 0.0
+    if not days:
+        return None
+    max_day = max(days)
+    complete = len(days) >= 240 and max_day >= f"{year}-12-20"
+    return {"days": days, "complete": complete, "max_day": max_day, "fetched_at": fetched_at}
+
+
+def _fetch_year_days(year, cfg=None):
+    """通过 moomoo request_trading_days 拉取整年美股交易日；返回 {YYYY-MM-DD: 'WHOLE'|'MORNING'|'AFTERNOON'} 或 None。"""
+    try:
+        import stocks
+        mm = stocks.Moomoo((cfg or load_cfg()).get("moomoo") or {}, lambda *a, **k: None)
+        if not mm.ok:
+            return None
+        try:
+            mkt = getattr(mm.ft, "TradeDateMarket", None)
+            us = getattr(mkt, "US", "US") if mkt is not None else "US"
+            ret, data = mm.ctx.request_trading_days(market=us, start=f"{year}-01-01", end=f"{year}-12-31")
+            if ret != mm.ft.RET_OK or data is None:
+                return None
+            out = {}
+            rows = data.to_dict("records") if hasattr(data, "to_dict") else list(data)
+            for r in rows:
+                t = str(r.get("time") or "")[:10]
+                if len(t) == 10:
+                    out[t] = str(r.get("trade_date_type") or "WHOLE").upper()
+            return out or None
+        finally:
+            mm.close()
+    except Exception:
+        return None
+
+
+def _year_calendar(year, cfg=None):
+    """读取某年的交易日缓存；全年完整结果长期复用，不完整年份 7 天刷新一次，失败 15 分钟后重试。"""
+    ys = str(year)
+    now_t = time.time()
+    cached = None
+    with _CAL_LOCK:
+        entry = _CAL_MEM.get(ys)
+        if entry is None:
+            disk = load_json(CAL_FILE)
+            entry = _parse_cal_entry(disk.get(ys), year)
+            if entry is not None:
+                _CAL_MEM[ys] = entry
+        if entry is not None:
+            if entry["complete"] or (entry["fetched_at"] and now_t - entry["fetched_at"] < 7 * 86400):
+                return entry
+            cached = entry
+        if now_t - _CAL_FAIL_AT.get(ys, 0.0) < 15 * 60:
+            return cached
+    fetched = _fetch_year_days(year, cfg)
+    with _CAL_LOCK:
+        if fetched:
+            max_day = max(fetched)
+            complete = len(fetched) >= 240 and max_day >= f"{year}-12-20"
+            entry = {"days": fetched, "complete": complete, "max_day": max_day, "fetched_at": time.time()}
+            _CAL_MEM[ys] = entry
+            disk = load_json(CAL_FILE)
+            disk[ys] = {"days": fetched, "complete": complete, "fetched_at": entry["fetched_at"]}
+            try:
+                save_json(CAL_FILE, disk)
+            except Exception:
+                pass
+            return entry
+        _CAL_FAIL_AT[ys] = time.time()
+        return cached
+
+
+def is_trading_day(d=None, cfg=None):
+    """美股交易日判断：优先用 moomoo 交易日历（含节假日），连不上或超出不完整年份缓存范围时退回周一到周五。"""
+    if d is None:
+        d = et_now().date()
+    elif isinstance(d, dt.datetime):
+        d = d.date()
+    entry = _year_calendar(d.year, cfg)
+    if entry is not None:
+        ds = d.isoformat()
+        if entry["complete"] or ds <= entry["max_day"]:
+            return ds in entry["days"]
+    return d.weekday() < 5
+
+
+def market_close_min(d=None, cfg=None):
+    """当天美股常规时段收盘分钟数：半日市（MORNING）为 780（13:00），其余 960（16:00）。"""
+    if d is None:
+        d = et_now().date()
+    elif isinstance(d, dt.datetime):
+        d = d.date()
+    entry = _year_calendar(d.year, cfg)
+    if entry is not None and entry["days"].get(d.isoformat()) == "MORNING":
+        return 780
+    return 960
+
+
+def market_open(now=None, cfg=None, start_min=570, end_min=None):
+    """当前是否在美股常规交易时段（默认 9:30 到当日收盘，含半日市）。"""
+    n = now or et_now()
+    if not is_trading_day(n.date(), cfg):
+        return False
+    m = n.hour * 60 + n.minute
+    close_m = market_close_min(n.date(), cfg) if end_min is None else end_min
+    return start_min <= m < close_m

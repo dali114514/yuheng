@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import math
 import sys
 from zoneinfo import ZoneInfo
 from pathlib import Path
@@ -34,7 +35,7 @@ BASE = HERE.parent
 LIB = HERE / "data" / "策略库"
 sys.path.insert(0, str(HERE))
 
-# 设置.json 里没有「预案」时用这些（第一次运行会写进 设置.json，之后改那边）
+# 设置.json 里没有「预案」时使用以下默认值（只读，不自动写回 设置.json）
 DEFAULTS = {
     "说明": "今日预案（playbook.py）的参数。挑策略的门槛越低，挑出来的越可能是运气；行情风险只能比纪律设置的基本限制更严。改了要在下面「修改记录」里写理由。",
     "大盘看哪只": "QQQ",
@@ -54,21 +55,13 @@ DEFAULTS = {
 
 
 
-def _ver():
-    """当前版本号（项目根目录 VERSION）。"""
-    try:
-        import version
-        return version.get()
-    except Exception:
-        return "?"
-
 def settings():
     p = BASE / "设置.json"
-    cfg = json.loads(p.read_text(encoding="utf-8"))
-    if "预案" not in cfg:                       # 第一次：把默认值写进 设置.json（用 json 读写，不碰其他字段）
-        cfg["预案"] = DEFAULTS
-        p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-    s = cfg["预案"]
+    try:
+        cfg = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        cfg = {}
+    s = dict(cfg.get("预案") or {})
     for k, v in DEFAULTS.items():
         s.setdefault(k, v)
     return s
@@ -207,7 +200,7 @@ def build(day=None, log=print, live=False):
     if day is None:
         import today
         day = today.session_day()
-    res = {"day": str(day), "generated": dt.datetime.now().isoformat(timespec="seconds"), "data_date": max(s["last_date"] for s in stocks),
+    res = {"day": str(day), "generated": dt.datetime.now().isoformat(timespec="seconds"), "data_date": max((s["last_date"] for s in stocks), default=None),
            "market": {"code": mk, "regime": mreg, "since": mrow["since"] if mrow else None, "risk": risk},
            "need": need, "table": table, "stocks": stocks, "risk_note": st.get("行情风险_说明", "")}
     try:
@@ -222,7 +215,8 @@ def build(day=None, log=print, live=False):
         today.save_text("预案.md", to_md(res), day)
         (today.folder(day) / "预案.json").write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
     except Exception as e:
-        log(f"（写今日文件夹失败：{e}）")
+        if log:
+            log(f"（写今日文件夹失败：{e}）")
     go = [s for s in stocks if s["level"] == "检验通过"]
     tr = [s for s in stocks if s["level"] == "试仓级"]
     msg = (f"今日预案（{day}）：大盘 {mk}「{mreg}」；{len(stocks)} 只里检验通过 {len(go)} 只"
@@ -242,7 +236,8 @@ GAP_ORDER = ["big_down", "down", "flat", "up", "big_up"]
 
 
 def _gap_class(g):
-    return "big_down" if g <= -0.75 else "down" if g <= -0.25 else "big_up" if g >= 0.75 else "up" if g >= 0.25 else "flat"
+    import intraday
+    return intraday.gap_class(g)
 
 
 def _cell_ok(c, nin, nout):
@@ -265,14 +260,25 @@ def live_options(codes, log=print):
     out = {}
     try:
         ft, ctx = mm.ft, mm.ctx
+        now_et = dt.datetime.now(ZoneInfo("America/New_York"))
+        import osutil
+        m_et = now_et.hour * 60 + now_et.minute
+        in_pre = osutil.is_trading_day(now_et.date()) and 240 <= m_et < 570
+        def _fnum(v):
+            try:
+                f = float(v)
+                return f if math.isfinite(f) else 0.0
+            except Exception:
+                return 0.0
         ret, sn = ctx.get_market_snapshot(["US." + c for c in codes])
         spots = {}
         if ret == ft.RET_OK:
+            px_keys = ("pre_price", "last_price") if in_pre else ("last_price", "pre_price")
             for _, r in sn.iterrows():
                 c = str(r["code"]).replace("US.", "")
-                px = [float(r.get(k) or 0) for k in ("pre_price", "last_price") if r.get(k) == r.get(k)]
-                spots[c] = next((p for p in px if p), 0.0)
-        today_ = dt.date.today()
+                px = [_fnum(r.get(k)) for k in px_keys]
+                spots[c] = next((p for p in px if p > 0), 0.0)
+        today_ = now_et.date()
         for c in codes:
             spot = spots.get(c)
             if not spot:
@@ -293,16 +299,14 @@ def live_options(codes, log=print):
                 if ret != ft.RET_OK:
                     continue
                 o = {"spot": round(spot, 2), "expiry": exp, "strike": float(k)}
-                now_et = dt.datetime.now(ZoneInfo("America/New_York"))
-                pre = now_et.weekday() >= 5 or not (9 * 60 + 30 <= now_et.hour * 60 + now_et.minute < 16 * 60)
                 for _, r in q.iterrows():
                     side = "call" if str(r.get("option_type")).upper().startswith("C") else "put"
-                    bid, ask, last = (float(r.get(x) or 0) for x in ("bid_price", "ask_price", "last_price"))
+                    bid, ask, last = (_fnum(r.get(x)) for x in ("bid_price", "ask_price", "last_price"))
                     mid = (bid + ask) / 2 if bid and ask else last
-                    iv = float(r.get("option_implied_volatility") or 0)
-                    leg = {"price": round(mid, 2), "bid": bid, "ask": ask, "delta": float(r.get("option_delta") or 0),
-                           "gamma": float(r.get("option_gamma") or 0), "iv": iv, "est": False}
-                    if pre and iv > 0:
+                    iv = _fnum(r.get("option_implied_volatility"))
+                    leg = {"price": round(mid, 2), "bid": bid, "ask": ask, "delta": _fnum(r.get("option_delta")),
+                           "gamma": _fnum(r.get("option_gamma")), "iv": iv, "est": False}
+                    if in_pre and iv > 0:
                         # 期权盘前不交易：moomoo 的期权价和 Delta 还停在上一个收盘，股价却已经跳空。
                         # 用它的隐含波动率 + 盘前股价重新算（Black-Scholes），标成「盘前估算」
                         T = max(((dt.date.fromisoformat(exp) - now_et.date()).days + 0.3) / 365, 1 / 365)
@@ -322,7 +326,6 @@ def live_options(codes, log=print):
 
 def _bs_greeks(S, K, T, iv, call):
     """Black-Scholes（r = 0）：价格、Delta、Gamma。"""
-    import math
     sd = iv * math.sqrt(T)
     d1 = (math.log(S / K) + 0.5 * sd * sd) / sd
     N = lambda x: 0.5 * (1 + math.erf(x / math.sqrt(2)))
@@ -543,7 +546,8 @@ def _p(v, d=1):
 def to_md(res):
     m = res["market"]
     r = m["risk"] or {}
-    L = [f"# 今日预案 · {res['day']}", "", f"玉衡5.0 v{_ver()} 生成", "",
+    import version
+    L = [f"# 今日预案 · {res['day']}", "", f"玉衡5.0 v{version.get()} 生成", "",
          f"按《交易的本质》的三个问题，从玉衡策略库里按「现在的行情」挑策略。日线数据截至 {res['data_date']} 收盘，生成于 {res['generated'].replace('T', ' ')}。",
          "主线是日内策略库（你的打法：1 分钟K、9:36–11:00 开仓、期权）：按今天的开盘类型走哪个分支；日线只当背景和风险上限。", ""]
     go = [s for s in res["stocks"] if s["level"] == "检验通过"]

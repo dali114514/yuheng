@@ -13,8 +13,6 @@ C1 / C2 / C3 打法（1 分钟图）：规则判断，回测、盘中监测、�
   ④ 止损：C2 的极值外一点；目标：2R（同时给出 C1 极值）；11:00 还没入场就放弃
   只用当时已经收盘的K线，不会用到未来数据。参数在 设置.json →「C2打法」。
 """
-import datetime as dt
-
 import numpy as np
 import pandas as pd
 
@@ -45,8 +43,12 @@ def settings(cfg=None):
 
 
 def _hm(x):
-    h, m = str(x).split(":")
-    return int(h) * 60 + int(m)
+    import osutil
+    return osutil.hm_to_min(x)
+
+
+def vwap(h, l, c, v):
+    return np.cumsum((h + l + c) / 3 * v) / np.maximum(np.cumsum(v), 1e-9)
 
 
 def scan(bars, atr_d, cfg=None, s=None, prev_close=None):
@@ -109,9 +111,12 @@ def scan(bars, atr_d, cfg=None, s=None, prev_close=None):
                 return out
             ext = max(ext, h[i]) if d == 1 else min(ext, l[i])
             hit_vw = (l[i] <= vw[i] + tol) if d == 1 else (h[i] >= vw[i] - tol)
-            hit_fvg = fvg is not None and ((l[i] <= fvg[1]) if d == 1 else (h[i] >= fvg[0]))
+            hit_fvg = i > k + 1 and fvg is not None and ((l[i] <= fvg[1]) if d == 1 else (h[i] >= fvg[0]))
             if hit_vw or (s["回踩区域"] == "VWAP或FVG" and hit_fvg):
                 touched, c2_ext, wait = i, (l[i] if d == 1 else h[i]), 0
+                if (c2_ext - c1_origin) * d <= 0:
+                    out.update(phase="作废", reasons=[f"回调越过 C1 起点 {c1_origin:.2f}，这一波作废"])
+                    return out
                 out.update(phase="回踩中", touch_t=f"{bars.index[i]:%H:%M}", c1_ext=float(ext),
                            reasons=[f"{bars.index[i]:%H:%M} 回踩到{'VWAP' if hit_vw else 'FVG'}，碰到那一根不进，等确认组合"])
             continue

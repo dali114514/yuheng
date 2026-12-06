@@ -35,26 +35,38 @@ OUT_START = "2024-01-01"
 
 
 def _db(name):
-    import sqlite3
-    return sqlite3.connect(Path(DATA / name).resolve().as_uri() + "?mode=ro", uri=True)
+    import osutil
+    return osutil.db_ro(DATA / name)
 
 
 def load(code):
     parts = []
-    for db in ["history_long.db", "history.db"]:
+    for db in ("history_long.db", "history.db"):
+        if not (DATA / db).exists():
+            continue
         c = _db(db)
-        pts = pd.read_sql("SELECT substr(ts,1,10) d, substr(ts,12) t, open, close FROM bars_1m WHERE code=? AND substr(ts,12) IN ({})"
-                          .format(",".join("?" * len(TIMES))), c, params=[code] + TIMES)
-        hl = pd.read_sql("SELECT substr(ts,1,10) d, max(high) hi, min(low) lo, "
-                         "max(CASE WHEN substr(ts,12)>'13:00:00' AND substr(ts,12)<='14:00:00' THEN high END) hi_pre, "
-                         "min(CASE WHEN substr(ts,12)>'13:00:00' AND substr(ts,12)<='14:00:00' THEN low END) lo_pre, "
-                         "max(CASE WHEN substr(ts,12)>'14:00:00' THEN high END) hi_post, "
-                         "min(CASE WHEN substr(ts,12)>'14:00:00' THEN low END) lo_post, count(*) n "
-                         "FROM bars_1m WHERE code=? AND substr(ts,12) BETWEEN '09:31:00' AND '16:00:00' GROUP BY d", c, params=[code])
+        try:
+            pts = pd.read_sql("SELECT substr(ts,1,10) d, substr(ts,12) t, open, close FROM bars_1m WHERE code=? AND substr(ts,12) IN ({})"
+                              .format(",".join("?" * len(TIMES))), c, params=[code] + TIMES)
+            hl = pd.read_sql("SELECT substr(ts,1,10) d, max(high) hi, min(low) lo, "
+                             "max(CASE WHEN substr(ts,12)>'13:00:00' AND substr(ts,12)<='14:00:00' THEN high END) hi_pre, "
+                             "min(CASE WHEN substr(ts,12)>'13:00:00' AND substr(ts,12)<='14:00:00' THEN low END) lo_pre, "
+                             "max(CASE WHEN substr(ts,12)>'14:00:00' THEN high END) hi_post, "
+                             "min(CASE WHEN substr(ts,12)>'14:00:00' THEN low END) lo_post, count(*) n "
+                             "FROM bars_1m WHERE code=? AND substr(ts,12) BETWEEN '09:31:00' AND '16:00:00' GROUP BY d", c, params=[code])
+        finally:
+            c.close()
         parts.append((pts, hl))
-    cut = parts[1][1].d.min() if len(parts[1][1]) else "9999"
-    pts = pd.concat([parts[0][0][parts[0][0].d < cut], parts[1][0]])
-    hl = pd.concat([parts[0][1][parts[0][1].d < cut], parts[1][1]])
+    if not parts:
+        return pd.DataFrame()
+    if len(parts) == 1:
+        pts, hl = parts[0]
+    else:
+        cut = parts[1][1].d.min() if len(parts[1][1]) else "9999"
+        pts = pd.concat([parts[0][0][parts[0][0].d < cut], parts[1][0]])
+        hl = pd.concat([parts[0][1][parts[0][1].d < cut], parts[1][1]])
+    if pts.empty or hl.empty:
+        return pd.DataFrame()
     p = pts.pivot_table(index="d", columns="t", values="close")
     p["o"] = pts[pts.t == "09:31:00"].set_index("d").open
     df = p.join(hl.set_index("d")).sort_index()
@@ -194,7 +206,7 @@ def report(all_res, path):
               "### 1. 波动", "",
               "| 日子 | 天数 | 跳空大小 | 全天区间 | 开盘→收盘大小 | 13–14 点区间 | 14 点后区间 |", "|---|---:|---:|---:|---:|---:|---:|"]
         for g, r in G.items():
-            L.append(f"| {g} | {r['n']} | {_f(r['abs_gap'])[1:]} | {_f(r['rng'])[1:]} | {_f(r['abs_oc'])[1:]} | {_f(r['rng_pre'])[1:]} | {_f(r['rng_post'])[1:]} |")
+            L.append(f"| {g} | {r['n']} | {_f(r['abs_gap']).lstrip('+')} | {_f(r['rng']).lstrip('+')} | {_f(r['abs_oc']).lstrip('+')} | {_f(r['rng_pre']).lstrip('+')} | {_f(r['rng_post']).lstrip('+')} |")
         L += ["", "### 2. 方向", "",
               "| 日子 | 收涨比例 | 开盘→收盘平均 | 大跳空后延续比例 | 10:30 早盘方向延续 | 早盘走 ≥0.3 ATR 后延续 | 第二天同向 |", "|---|---:|---:|---:|---:|---:|---:|"]
         for g, r in G.items():
@@ -217,7 +229,11 @@ def report(all_res, path):
 
 
 def main():
-    ev = json.loads((DATA / "macro_events.json").read_text(encoding="utf-8"))
+    ev_path = DATA / "macro_events.json"
+    if not ev_path.exists():
+        print(f"找不到宏观日期文件：{ev_path}（公开仓库未附带 程序/data/，请先准备该文件再运行）")
+        return
+    ev = json.loads(ev_path.read_text(encoding="utf-8"))
     out = {c: analyse(c, ev) for c in CODES}
     (DATA / "macro_bt.json").write_text(json.dumps(out, ensure_ascii=False, indent=1, default=float), encoding="utf-8")
     rp = ROOT / "报告" / f"宏观数据公布日回测_{dt.date.today()}.md"

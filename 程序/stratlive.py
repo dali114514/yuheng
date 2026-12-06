@@ -8,10 +8,8 @@
 """
 from __future__ import annotations
 
-import datetime as dt
 import json
 import math
-import sqlite3
 import sys
 from pathlib import Path
 
@@ -26,8 +24,7 @@ import intraday as I  # noqa: E402
 DEFAULT = {"模式": "提醒", "入场提醒有效_分钟": 2,
            "说明": "策略提醒（stratwatch.py）：按纪律设置里每只股票选定的策略，盘中弹窗提醒入场和出场。模式：提醒 / 影子（只记录、不弹窗）/ 关。"}
 DEFAULT_POS = {"方案": "risk100", "熔断": {"连亏停手": 2, "回吐停手_美元": 200}}
-SCHEME_NAMES = {"one": "只做 1 张", "risk100": "每笔风险 $100", "risk200": "每笔风险 $200", "risk300": "每笔风险 $300",
-                "pyramid": "金字塔加仓", "scale": "分批出场", "roll": "广撒网滚仓"}
+from osutil import SCHEME_NAMES  # noqa: E402
 DIRW = {1: "做多（买 CALL）", -1: "做空（买 PUT）"}
 _ROWS = {}
 
@@ -51,8 +48,11 @@ def names():
 # ================================================================ 前一天的日线数据（ATR、昨收、昨高低、波动率）
 
 def _expected_prev(day):
+    import osutil
     d = pd.Timestamp(day) - pd.Timedelta(days=1)
-    while d.weekday() >= 5:
+    for _ in range(14):
+        if osutil.is_trading_day(d.date()):
+            break
         d -= pd.Timedelta(days=1)
     return str(d.date())
 
@@ -181,7 +181,11 @@ def levels(o, h, l, e, i, d, struct, atr, px, prem_x, p0, delta, fa, fl, ph, pl,
 
 def opt_at(leg, dS):
     """期权价随股价变化 dS 的估算（Delta + Gamma）。leg 是看涨或看跌那一条（delta 带符号）。"""
-    return max(0.01, leg["price"] + leg["delta"] * dS + 0.5 * leg["gamma"] * dS * dS)
+    g = leg.get("gamma") or 0.0
+    if g > 0 and leg["delta"] * dS < 0:
+        lim = abs(leg["delta"]) / g
+        dS = max(-lim, min(lim, dS))
+    return max(0.01, leg["price"] + leg["delta"] * dS + 0.5 * g * dS * dS)
 
 
 def model_leg(px, iv, d, tmin_e):
@@ -255,26 +259,29 @@ def evaluate(code, bars, qbars, row, item, day, pos_cfg=None, cap=4, opt=None, p
         if opt:
             leg = opt.get("call" if d == 1 else "put")
         mleg = model_leg(px, iv, d, tm_e)
-        use = leg or mleg
+        use = leg if (leg and leg.get("price") and leg.get("delta")) else mleg
         p_model = mleg["price"]
         prem_x = float(min(0.6, max(0.05, 0.5 / p_model))) if p_model > 0 else 0.2
         sp, tp = levels(o, h, l, e, i, d, struct, atr, px, prem_x, use["price"], use["delta"], fa, fl, row["ph"], row["pl"], x["stop"], x["tgt"])
+        past_stop = x["stop"] != "prem" and (px - sp) * d <= 0
         dS_stop, dS_tgt = sp - px, (tp - px) if tp is not None else None
         o_stop = opt_at(use, dS_stop) if x["stop"] != "prem" else use["price"] * (1 - prem_x)
         o_tgt = (opt_at(use, dS_tgt) if dS_tgt is not None else None) if x["tgt"] != "r2" or x["stop"] != "prem" else use["price"] * (1 + 2 * prem_x)
-        spread = ((leg["ask"] - leg["bid"]) / 2) if leg and leg.get("ask") and leg.get("bid") else use["price"] * I.HALF_SPREAD
+        spread = ((leg["ask"] - leg["bid"]) / 2) if (use is leg and leg.get("ask") and leg.get("bid")) else use["price"] * I.HALF_SPREAD
         loss1 = round((use["price"] - o_stop + spread) * 100 + 2, 0)
         lvl_cap = 1 if x["level"] in ("试仓级", "预案外") and scheme != "roll" else cap
-        n0 = contracts(scheme, loss1, lvl_cap)
+        n0 = 0 if past_stop else contracts(scheme, loss1, lvl_cap)
         tr = dict(dir=d, dir_name=DIRW[d], sid=sid, name=sn.get(sid), stop=x["stop"], stop_name=tn.get(x["stop"]), tgt=x["tgt"],
                   tgt_name=gn.get(x["tgt"]), level=x["level"], src=x["src"], t_sig=t_sig, entry=round(px, 2), stop_px=round(sp, 2),
                   tgt_px=round(tp, 2) if tp is not None else None, opt=dict(
-                      src=("盘前估算" if leg.get("est") else "实时") if leg else "模型估算", expiry=(opt or {}).get("expiry"), strike=(opt or {}).get("strike"),
+                      src=("盘前估算" if leg.get("est") else "实时") if use is leg else "模型估算", expiry=(opt or {}).get("expiry"), strike=(opt or {}).get("strike"),
                       price=round(use["price"], 2), delta=round(use["delta"], 2), stop=round(o_stop, 2),
                       tgt=round(o_tgt, 2) if o_tgt is not None else None), loss1=loss1, n0=n0, scheme=scheme,
                   scheme_name=SCHEME_NAMES.get(scheme, scheme), events=[], state="入场")
         ctr = f"{(opt or {}).get('expiry') or '约 3 天到期'} {((opt or {}).get('strike') or round(px)):g} {'CALL' if d == 1 else 'PUT'}"
-        if n0 == 0:
+        if past_stop:
+            entry_txt = f"{code} {DIRW[d]} · {tr['name']}：信号出现，但开盘价 {px:.2f} 已越过止损 {sp:.2f}——按规则不做"
+        elif n0 == 0:
             entry_txt = (f"{code} {DIRW[d]} · {tr['name']}：信号出现，但止损一次每张约亏 ${loss1:.0f}，超过{tr['scheme_name']}——按仓位方案这笔不做")
         else:
             entry_txt = (f"{code} {DIRW[d]} · {tr['name']}（{x['level']}，{x['src']}）\n"
@@ -296,7 +303,7 @@ def evaluate(code, bars, qbars, row, item, day, pos_cfg=None, cap=4, opt=None, p
         hit = [z for z in (r[2] if r else []) if z[0] == x["stop"] and z[1] == x["tgt"]]
         xb, pb_, hit_ = (hit[0][2], hit[0][3], hit[0][5]) if hit else (n - 1, c[-1], False)
         if n0 > 0:
-            tr["events"] += manage(scheme, bars, vw, tmin, e, xb if hit_ else n - 1, d, px, sp, iv, prem_x, x["stop"], n0, lvl_cap)
+            tr["events"] += manage(scheme, bars, vw, tmin, e, xb if hit_ else n - 1, d, px, sp, iv, prem_x, x["stop"], n0, lvl_cap, exited=hit_)
         stopped_early = [ev for ev in tr["events"] if ev.get("close_all")]
         if stopped_early:
             tr["state"] = "已出场"
@@ -329,7 +336,7 @@ def _exit_reason(x, d, p, sp, tp, tm):
     return "到止损"
 
 
-def manage(scheme, bars, vw, tmin, e, k_end, d, px, sp, iv, prem_x, stop, n0=1, cap=4):
+def manage(scheme, bars, vw, tmin, e, k_end, d, px, sp, iv, prem_x, stop, n0=1, cap=4, exited=False):
     """仓位方案的盘中提醒（和 sizing.py 同一套规则；R 用模型期权价算）。返回事件列表。"""
     o, h, l, c = (bars[x].values.astype(float) for x in ("open", "high", "low", "close"))
     ev = []
@@ -352,10 +359,12 @@ def manage(scheme, bars, vw, tmin, e, k_end, d, px, sp, iv, prem_x, stop, n0=1, 
             if s_ov is not None and hit(k, s_ov):
                 ev.append(dict(t=tt(k), kind="出场", close_all=True, text=f"整体止损 {s_ov:.2f} 到了：全部平掉"))
                 break
-            if adds == 0 and V[k] >= p0 + R:
+            if exited and k == m:
+                break
+            if adds == 0 and n0 + adds < cap and V[k] >= p0 + R:
                 adds, s_ov, s1 = 1, px, c[e + k]
                 ev.append(dict(t=tt(k), kind="加仓", text=f"到 +1R：加 1 张；整体止损挪到入场价 {px:.2f}"))
-            elif adds == 1 and V[k] >= p0 + 2 * R:
+            elif adds == 1 and n0 + adds < cap and V[k] >= p0 + 2 * R:
                 adds, s_ov = 2, s1
                 ev.append(dict(t=tt(k), kind="加仓", text=f"到 +2R：再加 1 张；整体止损挪到上次加仓价 {s1:.2f}"))
     elif scheme == "scale":
@@ -363,6 +372,8 @@ def manage(scheme, bars, vw, tmin, e, k_end, d, px, sp, iv, prem_x, stop, n0=1, 
         for k in range(1, m + 1):
             if half and trail is not None and hit(k, trail):
                 ev.append(dict(t=tt(k), kind="出场", close_all=True, text=f"移动止损 {trail:.2f} 到了：剩下的平掉"))
+                break
+            if exited and k == m:
                 break
             if not half and V[k] >= p0 + R:
                 half = True
@@ -377,6 +388,8 @@ def manage(scheme, bars, vw, tmin, e, k_end, d, px, sp, iv, prem_x, stop, n0=1, 
             if s_ov is not None and hit(k, s_ov):
                 ev.append(dict(t=tt(k), kind="出场", close_all=True, text=f"止损 {s_ov:.2f} 到了：全部平掉"))
                 break
+            if exited and k == m:
+                break
             vmax = max(vmax, V[k])
             if k == 15 and not walked and vmax < p0 + 0.5 * R:
                 ev.append(dict(t=tt(k), kind="砍", close_all=True, text="试仓 15 分钟还没到 +0.5R：砍掉"))
@@ -385,7 +398,7 @@ def manage(scheme, bars, vw, tmin, e, k_end, d, px, sp, iv, prem_x, stop, n0=1, 
             if not walked and V[k] >= p0 + R and fav:
                 walked, s_ov, s1 = True, px, c[e + k]
                 ev.append(dict(t=tt(k), kind="走出来", text=f"走出来了（+1R，在 VWAP 有利一侧）：止损挪到保本 {px:.2f}；回踩 VWAP 守住再加"))
-            elif walked and not added and ((l[e + k] <= vw[e + k]) if d == 1 else (h[e + k] >= vw[e + k])) and fav:
+            elif walked and not added and n0 < cap and ((l[e + k] <= vw[e + k]) if d == 1 else (h[e + k] >= vw[e + k])) and fav:
                 added = True
                 ev.append(dict(t=tt(k), kind="加仓", text=f"回踩 VWAP {vw[e + k]:.2f} 守住：加 1 张"))
             if walked and V[k] >= p0 + 2 * R and s1 is not None and s_ov != s1:

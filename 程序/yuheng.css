@@ -7,8 +7,7 @@
   --page: #f9f9f7; --surface: #fcfcfb; --ink: #0b0b0b; --ink-2: #52514e; --muted: #898781;
   --grid: #e1e0d9; --axis: #c3c2b7; --border: rgba(11,11,11,0.10);
   --series-1: #2a78d6; --series-1-soft: rgba(42,120,214,0.12);
-  --good: #006300; --good-mark: #0ca30c; --warning: #fab219; --critical: #d03b3b; --chip-bg: #f1f0ec;
-  --cat-1: #2a78d6; --cat-2: #eb6834; --cat-3: #1baf7a; --cat-4: #eda100; --cat-5: #e87ba4; --cat-6: #008300; --cat-7: #6250d6;
+  --warning: #fab219; --critical: #d03b3b; --chip-bg: #f1f0ec;
   /* 旧变量 → 玉衡配色 */
   --bg: var(--page); --panel: var(--surface); --line: var(--grid); --chip: var(--chip-bg); --hide: var(--chip-bg);
   --accent: var(--series-1); --ok: #0a8a0a; --warn: #c98500; --bad: var(--critical);
@@ -23,8 +22,7 @@
     --page: #0d0d0d; --surface: #1a1a19; --ink: #f0efec; --ink-2: #c3c2b7; --muted: #898781;
     --grid: #2c2c2a; --axis: #383835; --border: rgba(255,255,255,0.10);
     --series-1: #3987e5; --series-1-soft: rgba(57,135,229,0.18);
-    --good: #0ca30c; --good-mark: #0ca30c; --chip-bg: #242422;
-    --cat-1: #3987e5; --cat-2: #d95926; --cat-3: #199e70; --cat-4: #c98500; --cat-5: #d55181; --cat-6: #0ca30c; --cat-7: #9085e9;
+    --chip-bg: #242422;
     --ok: #1fb31f; --warn: #e0a100; --up: #1fb31f; --down: #e66767; --bad: #e66767; --vwap: #d95926;
     --a: #1fb31f; --b: #e0a100; --x: #e66767; --kz: rgba(57,135,229,0.10);
   }
@@ -34,7 +32,7 @@
   --page: #0d0d0d; --surface: #1a1a19; --ink: #f0efec; --ink-2: #c3c2b7; --muted: #898781;
   --grid: #2c2c2a; --axis: #383835; --border: rgba(255,255,255,0.10);
   --series-1: #3987e5; --series-1-soft: rgba(57,135,229,0.18);
-  --good: #0ca30c; --good-mark: #0ca30c; --chip-bg: #242422;
+  --chip-bg: #242422;
   --ok: #1fb31f; --warn: #e0a100; --up: #1fb31f; --down: #e66767; --bad: #e66767; --vwap: #d95926;
   --a: #1fb31f; --b: #e0a100; --x: #e66767; --kz: rgba(57,135,229,0.10);
 }
@@ -71,7 +69,6 @@ table { font-variant-numeric: tabular-nums; }
 .cy-box { border: 1px solid var(--border); background: var(--surface); border-radius: 10px; padding: 12px 14px; position: relative; }
 .cy-box .cy-t { font-size: 12px; color: var(--muted); margin-bottom: 8px; }
 .cy-pnl { display: flex; align-items: center; gap: 14px; }
-.cy-pnl canvas { image-rendering: pixelated; flex: none; width: 56px !important; height: 56px !important; display: block; }
 .cy-big { font-size: 34px; font-weight: 700; line-height: 1.05; font-variant-numeric: tabular-nums; }
 .cy-sub { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .cy-win { border-color: color-mix(in srgb, var(--up) 45%, transparent) !important; }

@@ -127,8 +127,8 @@ def walk(o, h, l, c, e, px, stop, tgt, end):
         return end - 1, c[end - 1], False
     k = e + m
     if s == m:
-        return k, (o[k] if (k > e and o[k] < stop) else stop), False
-    return k, (o[k] if (k > e and o[k] > tgt) else tgt), True
+        return k, (o[k] if o[k] < stop else stop), False
+    return k, (o[k] if o[k] > tgt else tgt), True
 
 
 def exit_trade(o, h, l, c, e, px, stop, mode, poc, vah, end):
