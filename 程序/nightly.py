@@ -13,13 +13,11 @@
   开盘前要盯的位置：夜盘高 / 低、VWAP、午夜开盘价
 """
 import datetime as dt
-import re
 import sys
 import time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-import numpy as np
 import pandas as pd
 
 HERE = Path(__file__).resolve().parent
@@ -193,8 +191,8 @@ def notable(a):
 
 # ================================================================ 汇总
 def _clip(s, n):
-    s = re.sub(r"\s+", " ", s or "").strip()
-    return s if len(s) <= n else s[: n - 1] + "…"
+    import osutil
+    return osutil.clip(s, n)
 
 
 def _news_near(spike, items, minutes=20):
@@ -332,7 +330,7 @@ def build(cfg, log=lambda *a: None):
 
 
 if __name__ == "__main__":
-    import macro_report as mr
-    for m in build(mr.load_config(), log=print):
+    import osutil
+    for m in build(osutil.load_cfg(), log=print):
         print(m)
         print("-" * 40)

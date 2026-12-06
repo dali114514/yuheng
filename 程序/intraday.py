@@ -30,7 +30,6 @@ from __future__ import annotations
 import datetime as dt
 import json
 import math
-import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -40,13 +39,15 @@ import pandas as pd
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-DB = HERE / "data" / "history.db"
-DB_LONG = HERE / "data" / "history_long.db"
+import c2  # noqa: E402
+import store  # noqa: E402
+from optmodel import DTE_TRADING, HALF_SPREAD, YEAR_MIN, bs, opt_ret, option_return, years_left  # noqa: E402,F401
+
+DB, DB_LONG = store.HISTORY, store.LONG
 OUT = HERE / "data" / "日内策略库"
 SPLIT = "2024-01-01"
 ENTRY_FROM, ENTRY_TO = 9 * 60 + 36, 11 * 60      # 信号K结束时间 ≥ 9:36；成交（下一根开盘）不晚于 11:00
 DTE_DAYS = 3                                     # 期权到期天数（日历天）
-HALF_SPREAD = 0.01                               # 买卖各扣权利金的 1%
 MIN_DAYS = 60
 
 GAPS = [("big_down", "大幅低开"), ("down", "低开"), ("flat", "平开"), ("up", "高开"), ("big_up", "大幅高开")]
@@ -98,31 +99,6 @@ TARGETS = [
 EXITS = [(s["id"], t["id"]) for s in STOPS for t in TARGETS]
 
 
-
-# ================================================================ 期权（Black-Scholes，r = 0）
-
-def _ncdf(x):
-    from scipy.special import ndtr
-    return ndtr(x)
-
-
-def bs(S, K, T, iv, call):
-    """S、T 可以是数组。返回 (价格, Delta)。"""
-    S = np.asarray(S, float)
-    T = np.maximum(np.asarray(T, float), 1e-6)
-    sd = iv * np.sqrt(T)
-    d1 = (np.log(S / K) + 0.5 * sd * sd) / sd
-    d2 = d1 - sd
-    if call:
-        return S * _ncdf(d1) - K * _ncdf(d2), _ncdf(d1)
-    return K * _ncdf(-d2) - S * _ncdf(-d1), _ncdf(d1) - 1
-
-
-YEAR_MIN = 252 * 390          # 「交易时间」时钟：一年 252 个交易日 × 390 分钟。期权的时间损耗和波动都按交易分钟算，
-                              # 否则盘中只扣几小时日历时间的损耗、却拿到一整天的波动，会系统性高估拿得久的期权
-DTE_TRADING = 2               # 到期 3 天（日历）≈ 今天剩下的时间 + 2 个完整交易日
-
-
 # ================================================================ 数据
 
 def load_1m(code):
@@ -131,7 +107,8 @@ def load_1m(code):
     for path in (DB_LONG, DB):
         if not path.exists():
             continue
-        con = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
+        import osutil
+        con = osutil.db_ro(path)
         try:
             parts.append(pd.read_sql_query(q, con, params=(code,)))
         finally:
@@ -181,11 +158,6 @@ def daily_regimes():
 
 # ================================================================ 入场信号（每条策略当天第一个）
 
-def _vwap(h, l, c, v):
-    return np.cumsum((h + l + c) / 3 * v) / np.maximum(np.cumsum(v), 1e-9)
-
-
-
 
 def signals(day_df, row, qqq_day, c2s):
     """返回 [(入场id, 信号K下标 i, 方向 d, 结构止损价, 斐波那契起点, 推动段长度)]。
@@ -194,7 +166,7 @@ def signals(day_df, row, qqq_day, c2s):
     n = len(c)
     tmin = day_df.index.hour.values * 60 + day_df.index.minute.values
     atr = row["atr_prev"]
-    vw = _vwap(h, l, c, v)
+    vw = c2.vwap(h, l, c, v)
     ok = (tmin >= ENTRY_FROM) & (np.r_[tmin[1:], 10 ** 6] <= ENTRY_TO)   # 信号K ≥ 9:36，下一根开盘 ≤ 11:00
     idx = np.flatnonzero(ok)
     out = []
@@ -220,7 +192,7 @@ def signals(day_df, row, qqq_day, c2s):
     pc_, pvw = np.r_[np.nan, c[:-1]], np.r_[np.nan, vw[:-1]]
     if qqq_day is not None and len(qqq_day):
         qo, qh, ql, qc, qv = (qqq_day[x].values.astype(float) for x in ("open", "high", "low", "close", "volume"))
-        qvw = _vwap(qh, ql, qc, qv)
+        qvw = c2.vwap(qh, ql, qc, qv)
         qup = pd.Series((qc > qo[0]) & (qc > qvw), index=qqq_day.index).reindex(day_df.index).fillna(False).values.astype(bool)
         qdn = pd.Series((qc < qo[0]) & (qc < qvw), index=qqq_day.index).reindex(day_df.index).fillna(False).values.astype(bool)
         prior_high, prior_low = np.r_[-np.inf, hi_run[:-1]], np.r_[np.inf, lo_run[:-1]]
@@ -236,7 +208,6 @@ def signals(day_df, row, qqq_day, c2s):
             add("A", i, -1, h[i], (hi_run[i], hi_run[i] - l[i]))
     # B VWAP 回踩：c2.scan 原样（只看到 11:00 的K）；方向由第 6 根定，多空都有
     try:
-        import c2
         sig = c2.scan(day_df.iloc[:idx[-1] + 1], atr, s=c2s, prev_close=row["pc"])
         if sig.get("phase") == "入场" and sig.get("trig_idx") is not None:
             i = int(sig["trig_idx"])
@@ -358,7 +329,7 @@ def exits(day_df, vw, tmin, i, d, struct, atr, iv, prem_x, fib_a, fib_len, ph, p
         k, f = stop_hit(np.full(m, px - d * mm * atr))
         ev[sid] = (k, f, "px", mm * atr)
     # 权利金：按每根收盘的期权价
-    T0 = (DTE_TRADING * 390 + 16 * 60 - tmin[e] + 1) / YEAR_MIN
+    T0 = years_left(tmin[e])
     Tk = T0 - (tmin[e:] - tmin[e]) / YEAR_MIN
     opt, _ = bs(C, px, Tk, iv, d == 1)
     p0, _ = bs(px, px, T0, iv, d == 1)
@@ -422,19 +393,6 @@ def exits(day_df, vw, tmin, i, d, struct, atr, iv, prem_x, fib_a, fib_len, ph, p
     return e, px, res
 
 
-def option_return(day_df, e, x, px_in, px_out, d, iv):
-    """平值、DTE_DAYS 天到期；入场 e 根开盘、出场 x 根（价 px_out）。x、px_out 可以是数组。返回 (权利金收益率, 入场 Delta, 入场权利金)。"""
-    tmin = day_df.index.hour.values * 60 + day_df.index.minute.values
-    T0 = (DTE_TRADING * 390 + 16 * 60 - tmin[e] + 1) / YEAR_MIN
-    T1 = T0 - (tmin[np.asarray(x)] - tmin[e] + 1) / YEAR_MIN
-    p0, dl = bs(px_in, px_in, T0, iv, d == 1)
-    p1, _ = bs(px_out, px_in, T1, iv, d == 1)
-    p0 = float(p0)
-    if p0 <= 0:
-        return None, None, None
-    return np.asarray(p1) * (1 - HALF_SPREAD) / (p0 * (1 + HALF_SPREAD)) - 1, float(dl), p0
-
-
 # ================================================================ 当天的「形态」（收盘后才知道，用来统计概率和事后看哪组好）
 DAYTYPES = [("trend_up", "单边上涨"), ("trend_down", "单边下跌"), ("spike_fade", "冲高回落"), ("dip_rally", "探底回升"),
             ("range_wide", "宽幅震荡"), ("range_narrow", "窄幅震荡")]
@@ -469,12 +427,11 @@ GAP_IDS = [g for g, _ in GAPS]
 EXIT_IDX = {k: j for j, k in enumerate(EXITS)}
 
 
-def _gap_class(gap):
+def gap_class(gap):
     return "big_down" if gap <= -0.75 else "down" if gap <= -0.25 else "big_up" if gap >= 0.75 else "up" if gap >= 0.25 else "flat"
 
 
 def run_symbol(code, regimes=None, log=print):
-    import c2
     c2s = c2.settings()
     c2s["最晚入场"] = "11:00"
     df = load_1m(code)
@@ -500,10 +457,10 @@ def run_symbol(code, regimes=None, log=print):
         if not (row["atr_prev"] > 0) or not (row["iv"] > 0) or not (row["pc"] > 0) or len(g) < 300:
             continue
         o, h, l, c, v = (g[x].values.astype(float) for x in ("open", "high", "low", "close", "volume"))
-        vw = _vwap(h, l, c, v)
+        vw = c2.vwap(h, l, c, v)
         tmin = g.index.hour.values * 60 + g.index.minute.values
         atr, iv = float(row["atr_prev"]), float(row["iv"])
-        gcls = GAP_IDS.index(_gap_class((o[0] - row["pc"]) / atr))
+        gcls = GAP_IDS.index(gap_class((o[0] - row["pc"]) / atr))
         ds = str(day)
         dtc = DT_IDS.index(day_type(o, h, l, c, atr))
         daylist.append((ds, gcls, dtc))
@@ -619,7 +576,8 @@ def all_codes():
     codes = set()
     for path in (DB_LONG, DB):
         if path.exists():
-            con = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
+            import osutil
+            con = osutil.db_ro(path)
             try:
                 codes |= {r[0] for r in con.execute("SELECT DISTINCT code FROM bars_1m")}
             finally:

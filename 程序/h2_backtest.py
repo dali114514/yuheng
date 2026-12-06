@@ -16,8 +16,6 @@
 """
 from __future__ import annotations
 
-import statistics as st
-
 COST = 0.0002
 
 
@@ -155,41 +153,3 @@ def run_h2(s: Series, start="2010-01-01", eod=False, sides=("long", "short")):
                     pos_until = t["x"]
         i += 1
     return trades
-
-
-def run_aligned_any(s: Series, start="2010-01-01", eod=False):
-    """对照：均线多头排列、空仓时，下一根开盘直接做多；止损 = 近 10 根最低点。离场规则相同。"""
-    trades, n, i = [], len(s.c), 150
-    while i < n - 1:
-        if s.bull(i):
-            e = i + 1
-            if not (eod and s.day[e] != s.day[i]):
-                t = _trade(s, "long", i, e, s.o[e], min(s.l[i - 9:i + 1]), eod, start)
-                if t:
-                    trades.append(t)
-                    i = t["x"] + 1
-                    continue
-        i += 1
-    return trades
-
-
-def stats(ts, years):
-    if not ts:
-        return {"n": 0}
-    rs = [t["r"] for t in ts]
-    cum = peak = mdd = 0.0
-    eq, eq_peak, eq_mdd = 1.0, 1.0, 0.0
-    for r in rs:
-        cum += r
-        peak = max(peak, cum)
-        mdd = min(mdd, cum - peak)
-        eq *= 1 + 0.01 * r                    # 每笔拿 1% 本金冒险、复利
-        eq_peak = max(eq_peak, eq)
-        eq_mdd = min(eq_mdd, eq / eq_peak - 1)
-    wins = [r for r in rs if r > 0]
-    loss = [r for r in rs if r <= 0]
-    return {"n": len(rs), "per_year": round(len(rs) / years, 1), "win": round(len(wins) / len(rs), 3),
-            "avg_r": round(st.mean(rs), 3), "avg_win_r": round(st.mean(wins), 2) if wins else 0,
-            "avg_loss_r": round(st.mean(loss), 2) if loss else 0, "total_r": round(sum(rs), 1),
-            "max_dd_r": round(mdd, 1), "eq_mult_1pct": round(eq, 3), "eq_mdd_1pct": round(eq_mdd, 3),
-            "avg_bars": round(st.mean(t["bars"] for t in ts), 1)}

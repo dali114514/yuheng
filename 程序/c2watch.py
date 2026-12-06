@@ -13,10 +13,8 @@
 """
 import datetime as dt
 import json
-import os
 import signal
 import sys
-import threading
 import time
 import traceback
 from pathlib import Path
@@ -25,24 +23,17 @@ HERE = Path(__file__).resolve().parent
 BASE = HERE.parent
 sys.path.insert(0, str(HERE))
 import c2      # noqa: E402
+import osutil  # noqa: E402
 import store   # noqa: E402
 
 DATA = HERE / "data"
 STATUS = DATA / ".c2_status.json"
 BT_CACHE = DATA / ".c2_backtest.json"
-PID_FILE = HERE / ".c2watch.pid"
 DEFAULT = {"模式": "影子", "观察名单": [],
            "说明": "C1/C2/C3 打法盘中监测（1 分钟图，开盘到 11:00）。模式：关 / 影子（只记录，控制台显示）/ 提醒（入场时弹通知）。观察名单留空 = 大盘股名单。"}
-SCHEMA = """CREATE TABLE IF NOT EXISTS c2_live (
-    date TEXT, code TEXT, ts TEXT, phase TEXT, dir TEXT, entry REAL, stop REAL, target REAL, reasons TEXT,
-    ai_stance TEXT, ai_reason TEXT, r_result REAL, hit TEXT, PRIMARY KEY (date, code, phase))"""
 
-
-def cfg_all():
-    try:
-        return json.loads((BASE / "设置.json").read_text(encoding="utf-8"))
-    except Exception:
-        return {}
+cfg_all = osutil.load_cfg
+et_now = osutil.et_now
 
 
 def wset(cfg):
@@ -65,11 +56,6 @@ def watchlist(cfg):
     if "QQQ" not in lst:
         lst.append("QQQ")                       # QQQ 一直算，用来看大盘方向
     return lst
-
-
-def et_now():
-    from zoneinfo import ZoneInfo
-    return dt.datetime.now(ZoneInfo("America/New_York"))
 
 
 def log(t):
@@ -130,7 +116,6 @@ class Feed:
 def record(day, code, st, ai=None):
     con = store.connect()
     try:
-        con.execute(SCHEMA)
         with con:
             con.execute("INSERT OR IGNORE INTO c2_live (date, code, ts, phase, dir, entry, stop, target, reasons, ai_stance, ai_reason) "
                         "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
@@ -141,31 +126,13 @@ def record(day, code, st, ai=None):
         con.close()
 
 
-def set_ai(day, code, ai):
-    con = store.connect()
-    try:
-        with con:
-            con.execute("UPDATE c2_live SET ai_stance = ?, ai_reason = ? WHERE date = ? AND code = ? AND phase = '入场'",
-                        (ai.get("stance"), ai.get("reason"), str(day), code))
-    finally:
-        con.close()
-
-
-def backtest_note():
-    try:
-        return json.loads(BT_CACHE.read_text(encoding="utf-8")).get("text") or ""
-    except Exception:
-        return ""
-
-
 # ================================================================ 状态
 STATE = {}
 
 
 def write_status(day, note=""):
     try:
-        STATUS.write_text(json.dumps(dict(date=str(day), at=f"{et_now():%H:%M}", note=note, codes=STATE),
-                                     ensure_ascii=False), encoding="utf-8")
+        osutil.save_json(STATUS, dict(date=str(day), at=f"{et_now():%H:%M}", note=note, codes=STATE))
     except Exception:
         pass
 
@@ -222,9 +189,8 @@ def vwap_touch(b, atr_d, side, st):
     st：这只股票的状态 {away: 是否已经离开过}。碰到了返回 VWAP 价，否则 None。前 5 根不算。"""
     if b is None or len(b) < 6 or not atr_d:
         return None
-    import numpy as np
     h, l, c, v = (b[x].values.astype(float) for x in ("high", "low", "close", "volume"))
-    vw = np.cumsum((h + l + c) / 3 * v) / np.maximum(np.cumsum(v), 1e-9)
+    vw = c2.vwap(h, l, c, v)
     i = len(c) - 1
     if side * (c[i] - vw[i]) >= AWAY_ATR * atr_d:
         st["away"] = True
@@ -234,20 +200,22 @@ def vwap_touch(b, atr_d, side, st):
     return None
 
 
-def vwap_touch_all(cfg, feed, codes, now):
+def vwap_touch_all(cfg, feed, codes, now, atr):
     """纪律设置名单里的每只：按计划方向，正股回踩到 VWAP 就马上通知（每次回踩一次）。"""
     import today
     p = today.load_plan(now.date())
     if not p:
         return
+    if _VT.get("_day") != now.date():
+        _VT.clear()
+        _VT["_day"] = now.date()
     for w in p.get("观察名单") or []:
         code, d = w["代码"], w.get("方向")
         if code not in codes:
             continue
         sides = [1] if d == "多" else [-1] if d == "空" else [1, -1]
         b = feed.bars(code, now)
-        a = c2.daily_atr(code, str(now.date())) if code not in _VT.get("atr", {}) else _VT["atr"][code]
-        _VT.setdefault("atr", {})[code] = a
+        a = (atr or {}).get(code)
         for side in sides:
             st = _VT.setdefault((str(now.date()), code, side), {})
             vwp = vwap_touch(b, a, side, st)
@@ -328,21 +296,33 @@ def pattern_scan(cfg, feed, codes, now, atr, c1dirs):
     patterns.write_hot(day, now, results, _PAT["recent"])
 
 
+class _RoundFeed:
+    """单轮扫描临时缓存：同一分钟内 4 个检查步骤共用同一只股票的 K 线，不动共用的 Feed.bars()。"""
+
+    def __init__(self, feed):
+        self._feed, self._cache = feed, {}
+
+    def bars(self, code, now):
+        if code not in self._cache:
+            self._cache[code] = self._feed.bars(code, now)
+        return self._cache[code]
+
+
 def scan_once(cfg, feed, codes, now, atr, pcs=None):
     day = now.date()
     s = c2.settings(cfg)
-    qqq = {}
     c1dirs = {}
+    rfeed = _RoundFeed(feed)
     try:
-        vwap_touch_all(cfg, feed, codes, now)
+        vwap_touch_all(cfg, rfeed, codes, now, atr)
     except Exception:
         log("VWAP 回踩检查出错：" + traceback.format_exc().splitlines()[-1])
     try:
-        scan_b_all(cfg, feed, codes, now, atr)
+        scan_b_all(cfg, rfeed, codes, now, atr)
     except Exception:
         log("个人策略 A（爆发）检查出错：" + traceback.format_exc().splitlines()[-1])
     for code in codes:
-        b = feed.bars(code, now)
+        b = rfeed.bars(code, now)
         if b is None:
             STATE.setdefault(code, {}).update(phase="读不到行情")
             continue
@@ -354,9 +334,6 @@ def scan_once(cfg, feed, codes, now, atr, pcs=None):
         item.update(phase=st["phase"], dir=st.get("dir"), reason=(st.get("reasons") or [""])[0] + (
                         f"　｜ 个人策略 A（爆发） {item['b']['t']}：前高 {item['b']['target']:.2f}" if item.get("b") else ""),
                     entry=st.get("entry"), stop=st.get("stop"), target=st.get("target"), t=f"{now:%H:%M}")
-        if code == "QQQ":
-            qqq = dict(phase=st["phase"], dir=st.get("dir"), vwap=st.get("vwap"),
-                       above=bool(len(b)) and st.get("vwap") is not None and float(b["close"].iloc[-1]) > st["vwap"])
         if st["phase"] != prev and st["phase"] not in ("等信号",):
             record(day, code, st)
             log(f"{code} → {st['phase']}：{item['reason']}")
@@ -365,7 +342,7 @@ def scan_once(cfg, feed, codes, now, atr, pcs=None):
                     notify("C2 入场信号", f"{code} {'做多' if st['dir'] == '多' else '做空'}：入场约 {st['entry']:.2f}，"
                                          f"止损 {st['stop']:.2f}，目标 {st['target']:.2f}")
     try:
-        pattern_scan(cfg, feed, codes, now, atr, c1dirs)
+        pattern_scan(cfg, rfeed, codes, now, atr, c1dirs)
     except Exception:
         log("形态检查出错：" + traceback.format_exc().splitlines()[-1])
     write_status(day)
@@ -375,7 +352,6 @@ def evaluate_today(cfg, feed, day):
     """收盘后：用当天完整的 1 分钟K算每个入场信号的结果。"""
     con = store.connect()
     try:
-        con.execute(SCHEMA)
         rows = con.execute("SELECT code FROM c2_live WHERE date = ? AND phase = '入场' AND r_result IS NULL", (str(day),)).fetchall()
     finally:
         con.close()
@@ -403,7 +379,6 @@ def evaluate_today(cfg, feed, day):
 def refresh_backtest(cfg):
     """用历史 1 分钟K重算一次这个打法的回测（每天收盘后），给控制台和 AI 引用。"""
     try:
-        import history
         df = c2.backtest(None, cfg=cfg)                 # 历史库里有 1 分钟K的全部股票
         by = {}
         for code, g in df.groupby("code") if len(df) else []:
@@ -419,15 +394,33 @@ def refresh_backtest(cfg):
         log("回测出错：" + traceback.format_exc().splitlines()[-1])
 
 
-def main():
-    PID_FILE.write_text(str(os.getpid()))
+def _hist_has_today(day):
+    if osutil.load_json(DATA / ".history_done.json").get("day") == str(day):
+        return True
+    p = store.HISTORY
+    if not p.exists():
+        return False
+    try:
+        wal = p.with_name(p.name + "-wal")
+        mtime = max(f.stat().st_mtime for f in (p, wal) if f.exists())
+        if time.time() - mtime < 120:
+            return False
+    except OSError:
+        return False
+    con = osutil.db_ro(p, timeout=10)
+    try:
+        return con.execute("SELECT 1 FROM bars_1m WHERE code='QQQ' AND ts >= ? LIMIT 1",
+                           (f"{day} 12:55:00",)).fetchone() is not None
+    except Exception:
+        return False
+    finally:
+        con.close()
 
-    def bye(*_):
-        PID_FILE.unlink(missing_ok=True)
-        sys.exit(0)
-    signal.signal(signal.SIGTERM, bye)
+
+def main():
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     log("C2 监测启动")
-    done_eval = None
+    done_eval, done_stats, last_hist_check = None, None, 0.0
     feed = None
     while True:
         cfg = cfg_all()
@@ -437,8 +430,8 @@ def main():
             continue
         n = et_now()
         m = n.hour * 60 + n.minute
-        if n.weekday() >= 5:
-            write_status(n.date(), "周末休市")
+        if not osutil.is_trading_day(n.date()):
+            write_status(n.date(), "休市")
             time.sleep(300)
             continue
         if 571 <= m <= 662:                                   # 9:31–11:02
@@ -468,7 +461,7 @@ def main():
                 log("出错：" + traceback.format_exc().splitlines()[-1])
                 time.sleep(20)
             continue
-        if m >= 965 and done_eval != n.date():                # 16:05 之后：算结果、更新回测
+        if m >= 965 and done_eval != n.date():                # 16:05 之后：用实时行情评估当天信号
             try:
                 if feed is None or not feed.ok:
                     feed = Feed(cfg, watchlist(cfg))
@@ -481,23 +474,31 @@ def main():
                         log(f"形态记录已评估 {k} 条")
                     except Exception:
                         log("形态评估出错：" + traceback.format_exc().splitlines()[-1])
-                refresh_backtest(cfg)
-                try:
-                    import patterns
-                    patterns.build_stats(cfg=cfg, log=lambda *a: None)
-                except Exception:
-                    log("形态概率更新出错：" + traceback.format_exc().splitlines()[-1])
-                try:
-                    import ladder
-                    ladder.build_stats(log=None)
-                except Exception:
-                    log("六行看盘统计更新出错：" + traceback.format_exc().splitlines()[-1])
             except Exception:
-                log("收盘后处理出错：" + traceback.format_exc().splitlines()[-1])
+                log("收盘后评估出错：" + traceback.format_exc().splitlines()[-1])
             done_eval = n.date()
             if feed is not None:
                 feed.close()
                 feed = None
+        if m >= 965 and done_stats != n.date():               # 等今天 K 线入库（16:20 收盘复盘写入）后再重算统计，19:00 放弃
+            if m >= 1140:
+                log("到 19:00 仍未见今日 QQQ 1 分钟 K 线入库，跳过今日统计重算")
+                done_stats = n.date()
+            elif time.time() - last_hist_check >= 120:
+                last_hist_check = time.time()
+                if _hist_has_today(n.date()):
+                    refresh_backtest(cfg)
+                    try:
+                        import patterns
+                        patterns.build_stats(cfg=cfg, log=lambda *a: None)
+                    except Exception:
+                        log("形态概率更新出错：" + traceback.format_exc().splitlines()[-1])
+                    try:
+                        import ladder
+                        ladder.build_stats(log=None)
+                    except Exception:
+                        log("六行看盘统计更新出错：" + traceback.format_exc().splitlines()[-1])
+                    done_stats = n.date()
         note = "等开盘（9:31 开始）" if m < 571 else ("今天早盘已结束" if m > 662 else "")
         write_status(n.date(), note)
         time.sleep(20)

@@ -17,7 +17,6 @@ import re
 import shutil
 import subprocess
 import sys
-import threading
 import time
 import urllib.parse
 import urllib.request
@@ -40,20 +39,10 @@ DEFAULT = {
         "Webhook地址": "",
         "钉钉加签密钥": "",
         "推送报告摘要": True,
-        "推送盘中提醒": True,
         "说明": "类型填：企业微信 / 飞书 / 钉钉 / Slack / Discord 之一；不需要推送就留空。"
     },
 }
 
-
-
-def _ver():
-    """当前版本号（项目根目录 VERSION）。"""
-    try:
-        import version
-        return version.get()
-    except Exception:
-        return "?"
 
 def settings(cfg):
     s = dict(DEFAULT)
@@ -177,13 +166,14 @@ pre{white-space:pre-wrap;font:13.5px/1.6 ui-monospace,Menlo,monospace;margin:0}
 
 
 def page(title, body, prefix=""):
+    import version
     return f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
 <title>{html.escape(title)}</title><style>{CSS}</style></head>
 <body><div class="wrap">
-<nav><b>玉衡5.0 · v{_ver()}</b><a href="{prefix}index.html">最新报告</a><a href="{prefix}history.html">历史报告</a><a href="{prefix}alerts.html">盘中提醒</a></nav>
+<nav><b>玉衡5.0 · v{version.get()}</b><a href="{prefix}index.html">最新报告</a><a href="{prefix}history.html">历史报告</a></nav>
 {body}
 <p class="mut">报告按固定规则生成，仅用于辅助复盘，不构成投资建议。</p>
 </div></body></html>"""
@@ -199,25 +189,6 @@ def _label(key):
     return f"{d} {t[:2]}:{t[2:]}"
 
 
-def build_alerts_page():
-    logs = sorted(REPORT_DIR.glob("盘中监测_*.txt"), reverse=True)[:5]
-    blocks = []
-    for f in logs:
-        day = f.stem.replace("盘中监测_", "")
-        txt = f.read_text(encoding="utf-8", errors="ignore").strip()
-        # 只展示真实提醒（不展示开启/测试记录）
-        entries = re.split(r"\n(?=\[\d{2}:\d{2}:\d{2} 美东\])", txt)
-        keep = [e for e in entries if "新提醒" in e]
-        body = html.escape("\n\n".join(keep)) if keep else "当天没有提醒。"
-        blocks.append(f'<div class="card"><h3>{day}</h3><pre>{body}</pre></div>')
-    if not blocks:
-        blocks.append('<div class="card"><p>还没有盘中提醒记录。</p></div>')
-    (SITE / "alerts.html").write_text(page("盘中提醒 · 玉衡5.0",
-                                          '<div class="card"><h1>盘中提醒</h1><p class="mut">最近 5 个交易日，时间为美东时间。'
-                                          '这些是按规则筛出的候选，不是买卖建议。</p></div>' + "".join(blocks)),
-                                     encoding="utf-8")
-
-
 def build_site(docx_path, s):
     SITE.mkdir(exist_ok=True)
     rdir = SITE / "r"
@@ -229,7 +200,8 @@ def build_site(docx_path, s):
 
     # 只保留最近 N 份
     reports = sorted(rdir.glob("*.html"), reverse=True)
-    for old in reports[int(s.get("保留报告份数", 60)):]:
+    keep = max(1, int(s.get("保留报告份数") or 60))
+    for old in reports[keep:]:
         old.unlink()
     reports = sorted(rdir.glob("*.html"), reverse=True)
 
@@ -243,7 +215,6 @@ def build_site(docx_path, s):
     (SITE / "history.html").write_text(page("历史报告 · 玉衡5.0",
                                             f'<div class="card"><h1>历史报告</h1><div class="list">{items}</div></div>'),
                                        encoding="utf-8")
-    build_alerts_page()
 
     # 清理不再被引用的图片
     used = set()
@@ -282,15 +253,16 @@ def deploy(s, log=print):
                PATH=os.path.dirname(npx) + os.pathsep + os.environ.get("PATH", ""), WRANGLER_SEND_METRICS="false")
     base = [npx, "--yes", "wrangler@4"]
     marker = HERE / ".pages_project"
-    if not marker.exists() or marker.read_text().strip() != name:
+    if not marker.exists() or marker.read_text(encoding="utf-8").strip() != name:
         r = subprocess.run(base + ["pages", "project", "create", name, "--production-branch", "main"],
-                           env=env, capture_output=True, text=True, timeout=300)
+                           env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
         if r.returncode == 0 or "already exists" in (r.stdout + r.stderr).lower():
-            marker.write_text(name)
+            marker.write_text(name, encoding="utf-8")
         else:
             raise RuntimeError("创建网站项目失败：\n" + (r.stderr or r.stdout)[-1500:])
     r = subprocess.run(base + ["pages", "deploy", str(SITE), "--project-name", name, "--branch", "main",
-                               "--commit-dirty=true"], env=env, capture_output=True, text=True, timeout=600)
+                               "--commit-dirty=true"], env=env, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=600)
     if r.returncode != 0:
         raise RuntimeError("上传网站失败：\n" + (r.stderr or r.stdout)[-1500:])
     return site_url(s)
@@ -298,13 +270,8 @@ def deploy(s, log=print):
 
 # ================================================================ 群推送
 def _ssl_ctx():
-    """python.org 版 Python 默认不带根证书，用 certifi 的证书库（yfinance 依赖里已有）。"""
-    import ssl
-    try:
-        import certifi
-        return ssl.create_default_context(cafile=certifi.where())
-    except Exception:
-        return ssl.create_default_context()
+    import osutil
+    return osutil.ssl_ctx()
 
 
 def push(s, title, text, link=None, hook_key="Webhook地址"):
@@ -383,7 +350,8 @@ def after_report(cfg, docx_path, A=None, top_lines=None, log=print):
             lines.append(f"[{lvl}] {txt}")
         lines += list(top_lines or [])
         try:
-            if push(s, f"玉衡5.0 v{_ver()}｜新报告 {dt.datetime.now():%m-%d %H:%M}", "\n".join(lines), link or site_url(s),
+            import version
+            if push(s, f"玉衡5.0 v{version.get()}｜新报告 {dt.datetime.now():%m-%d %H:%M}", "\n".join(lines), link or site_url(s),
                     hook_key="报告Webhook地址"):
                 log("  ✓ 已推送到工作群")
         except Exception as e:
@@ -391,31 +359,10 @@ def after_report(cfg, docx_path, A=None, top_lines=None, log=print):
             log(f"  ✗ 群推送失败：{str(e)[:120]}")
 
 
-def after_alert(cfg, title, body):
-    """盘中出现新提醒时调用：推送到群 + 后台更新网站的「盘中提醒」页。不阻塞监测。"""
-    s = settings(cfg)
-    if not s.get("启用"):
-        return
-
-    def work():
-        if s["群推送"].get("推送盘中提醒"):
-            try:
-                push(s, f"玉衡5.0｜{title}", body + "\n\n按规则筛出的候选，不是买卖建议。", f"{site_url(s)}/alerts.html")
-            except Exception as e:
-                _err(str(e))
-        try:
-            if (SITE / "index.html").exists():
-                build_alerts_page()
-                deploy(s)
-        except Exception as e:
-            _err(str(e))
-    threading.Thread(target=work, daemon=True).start()
-
-
 def test():
     sys.path.insert(0, str(HERE))
-    import macro_report as mr
-    cfg = mr.load_config()
+    import osutil
+    cfg = osutil.load_cfg()
     s = settings(cfg)
     print("=" * 50)
     print("  测试网站分享和群推送")
@@ -429,7 +376,7 @@ def test():
         return
     print(f"用最新一份报告测试：{reports[-1].name}")
     try:
-        key = build_site(reports[-1], s)
+        build_site(reports[-1], s)
         print("· 网页已生成，正在上传……")
         deploy(s)
         print(f"✓ 网站已更新：{site_url(s)}")

@@ -12,7 +12,6 @@
   美东 9:20–11:10、16:10–16:50 自动暂停，给盘中监测和收盘复盘让出接口额度。只读行情，不下单。
 """
 import datetime as dt
-import json
 import sys
 import time
 from pathlib import Path
@@ -20,9 +19,11 @@ from zoneinfo import ZoneInfo
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import osutil  # noqa: E402
 import history   # noqa: E402
+import store     # noqa: E402
 
-LONG = HERE / "data" / "history_long.db"
+LONG = store.LONG
 START = dt.date(2019, 1, 2)
 ET = ZoneInfo("America/New_York")
 QUIET = [(560, 670), (970, 1010)]           # 美东分钟：9:20–11:10、16:10–16:50 暂停
@@ -37,7 +38,7 @@ def wait_quiet():
     while True:
         n = dt.datetime.now(ET)
         m = n.hour * 60 + n.minute
-        if n.weekday() >= 5 or not any(a <= m < b for a, b in QUIET):
+        if not osutil.is_trading_day(n.date()) or not any(a <= m < b for a, b in QUIET):
             return
         log("盘中 / 收盘复盘时段，暂停 5 分钟")
         time.sleep(300)
@@ -70,7 +71,7 @@ def first_short(code):
 
 def run(codes):
     import stocks
-    cfg = json.loads((HERE.parent / "设置.json").read_text(encoding="utf-8"))
+    cfg = osutil.load_cfg()
     mm = None
     con = history.connect(LONG)
     try:
@@ -82,13 +83,18 @@ def run(codes):
                 if a > b or (y < stop_at.year and _done(con, code, y)):
                     continue
                 wait_quiet()
+                for _try in range(5):
+                    if mm is None or not mm.ok:
+                        mm = stocks.Moomoo(cfg.get("moomoo") or {}, lambda *x, **k: None)
+                        if not mm.ok:
+                            log(f"OpenD 没连上，1 分钟后重试（{_try + 1}/5）")
+                            mm = None
+                            time.sleep(60)
+                            continue
+                    break
                 if mm is None or not mm.ok:
-                    mm = stocks.Moomoo(cfg.get("moomoo") or {}, lambda *x, **k: None)
-                    if not mm.ok:
-                        log("OpenD 没连上，1 分钟后重试")
-                        mm = None
-                        time.sleep(60)
-                        continue
+                    log(f"{code} {y}：多次重试仍连不上 OpenD，跳过该年")
+                    continue
                 t0 = time.time()
                 df, err = history.fetch(mm, code, "1m", a, b + dt.timedelta(days=1), pause=0.7, ext=False)
                 if err:
@@ -100,9 +106,12 @@ def run(codes):
             wait_quiet()
             if mm is None or not mm.ok:
                 mm = stocks.Moomoo(cfg.get("moomoo") or {}, lambda *x, **k: None)
-            df, err = history.fetch(mm, code, "1d", dt.date(2018, 6, 1), dt.date.today() + dt.timedelta(days=1))
-            if not err:
-                history.save(con, "1d", code, df)
+            if mm.ok:
+                df, err = history.fetch(mm, code, "1d", dt.date(2018, 6, 1), dt.date.today() + dt.timedelta(days=1))
+                if not err:
+                    history.save(con, "1d", code, df)
+            else:
+                log(f"{code} 日线：OpenD 没连上，跳过")
     finally:
         con.close()
         if mm is not None:
@@ -111,19 +120,21 @@ def run(codes):
 
 
 def check():
-    import sqlite3
     if not LONG.exists():
         print("还没有长期库")
         return
-    c = sqlite3.connect(Path(LONG).resolve().as_uri() + "?mode=ro", uri=True)
-    q = c.execute("SELECT DISTINCT substr(ts,1,10) d FROM bars_1m WHERE code='QQQ'").fetchall()
-    qdays = {r[0] for r in q}
-    print(f"QQQ 交易日 {len(qdays)}")
-    for code, n, a, b, days in c.execute("SELECT code, COUNT(*), MIN(ts), MAX(ts), COUNT(DISTINCT substr(ts,1,10)) "
-                                         "FROM bars_1m GROUP BY code ORDER BY code"):
-        short = c.execute("SELECT COUNT(*) FROM (SELECT substr(ts,1,10) d, COUNT(*) k FROM bars_1m WHERE code=? "
-                          "GROUP BY d HAVING k < 380)", (code,)).fetchone()[0]
-        print(f"{code:6} {n:>9,} 根  {a[:10]} → {b[:10]}  {days} 天（不满 380 根的 {short} 天）")
+    c = osutil.db_ro(LONG)
+    try:
+        q = c.execute("SELECT DISTINCT substr(ts,1,10) d FROM bars_1m WHERE code='QQQ'").fetchall()
+        qdays = {r[0] for r in q}
+        print(f"QQQ 交易日 {len(qdays)}")
+        for code, n, a, b, days in c.execute("SELECT code, COUNT(*), MIN(ts), MAX(ts), COUNT(DISTINCT substr(ts,1,10)) "
+                                             "FROM bars_1m GROUP BY code ORDER BY code"):
+            short = c.execute("SELECT COUNT(*) FROM (SELECT substr(ts,1,10) d, COUNT(*) k FROM bars_1m WHERE code=? "
+                              "GROUP BY d HAVING k < 380)", (code,)).fetchone()[0]
+            print(f"{code:6} {n:>9,} 根  {a[:10]} → {b[:10]}  {days} 天（不满 380 根的 {short} 天）")
+    finally:
+        c.close()
 
 
 if __name__ == "__main__":

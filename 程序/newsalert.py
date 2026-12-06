@@ -9,7 +9,7 @@
   附带：涉及股票现在的价格和涨跌（读 moomoo 快照，盘前用盘前价；OpenD 没开就不附）。
   不重复：推过的记在 程序/data/.news_alert_seen.json；只推最近 15 分钟内发生的（重启不会把旧新闻刷一遍）。
   不刷屏：每 10 分钟最多推「每10分钟最多条数」条，同一轮同一只股票的几条合成一条。
-  设置：设置.json → 重大新闻推送（第一次运行会写入默认值）。只读，不下单。
+  设置：设置.json → 重大新闻推送（未配置时使用默认值，不自动写回文件）。只读，不下单。
 
   手动看今天哪些会被推（不发送）：arch -arm64 程序/.venv/bin/python 程序/newsalert.py --test [小时数]
 """
@@ -26,6 +26,7 @@ from zoneinfo import ZoneInfo
 HERE = Path(__file__).resolve().parent
 BASE = HERE.parent
 sys.path.insert(0, str(HERE))
+import osutil  # noqa: E402
 ET = ZoneInfo("America/New_York")
 SEEN = HERE / "data" / ".news_alert_seen.json"
 
@@ -56,30 +57,19 @@ US_WORDS = ["美国", "美联储", "鲍威尔", "FOMC", "美股", "美债", "美
 
 
 def settings(cfg=None):
-    p = BASE / "设置.json"
     if cfg is None:
-        cfg = json.loads(p.read_text(encoding="utf-8"))
-    if "重大新闻推送" not in cfg:                    # 第一次：写入默认值（json 读写，不碰其他字段）
-        full = json.loads(p.read_text(encoding="utf-8"))
-        full["重大新闻推送"] = DEFAULTS
-        p.write_text(json.dumps(full, ensure_ascii=False, indent=2), encoding="utf-8")
-        cfg = full
+        cfg = osutil.load_cfg()
     s = dict(DEFAULTS)
     s.update(cfg.get("重大新闻推送") or {})
     return s
 
 
-def _hm(x):
-    h, m = str(x).split(":")
-    return int(h) * 60 + int(m)
-
-
 def in_window(s, now=None):
     now = now or dt.datetime.now(ET)
-    if s.get("只在工作日", True) and now.weekday() >= 5:
+    if s.get("只在工作日", True) and not osutil.is_trading_day(now.date()):
         return False
     a, b = (s.get("时段_美东") or ["04:00", "20:00"])
-    return _hm(a) <= now.hour * 60 + now.minute <= _hm(b)
+    return osutil.hm_to_min(a) <= now.hour * 60 + now.minute <= osutil.hm_to_min(b)
 
 
 PCT = re.compile(r"(涨|跌)(?:超|近|逾|幅达|幅超|约)?\s*(\d+(?:\.\d+)?)\s*%")
@@ -136,7 +126,7 @@ def quotes(codes):
         return {}
     try:
         import stocks as S
-        cfg = json.loads((BASE / "设置.json").read_text(encoding="utf-8"))
+        cfg = osutil.load_cfg()
         mm = S.Moomoo(cfg.get("moomoo") or {}, lambda *a, **k: None)
     except Exception:
         return {}
@@ -149,7 +139,7 @@ def quotes(codes):
             return {}
         now = dt.datetime.now(ET)
         m = now.hour * 60 + now.minute
-        before, after = m < 570, m >= 960
+        before, after = m < 570, m >= osutil.market_close_min(now.date())   # 半日市 13:00 收盘
         for _, r in df.iterrows():
             c = str(r["code"]).replace("US.", "")
             g = lambda k: float(r.get(k) or 0) if k in r and r.get(k) == r.get(k) else 0.0

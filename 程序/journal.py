@@ -16,32 +16,12 @@
 盈亏按成交价计算，未扣佣金和费用。
 """
 import datetime as dt
-import json
 import re
 
 import store
 
-SCHEMA = [
-    """CREATE TABLE IF NOT EXISTS fills (
-        deal_id TEXT PRIMARY KEY, acc_id TEXT, ts TEXT, code TEXT, name TEXT, side TEXT, qty REAL, price REAL,
-        order_id TEXT, status TEXT)""",
-    """CREATE TABLE IF NOT EXISTS trades (
-        trade_id TEXT PRIMARY KEY, date TEXT, contract TEXT, underlying TEXT, kind TEXT, opt_type TEXT, strike REAL,
-        expiry TEXT, direction TEXT, open_ts TEXT, close_ts TEXT, qty REAL, avg_open REAL, avg_close REAL,
-        pnl REAL, hold_min REAL, signal_id TEXT, tag TEXT, plan_note TEXT, your_reason TEXT)""",
-    """CREATE TABLE IF NOT EXISTS daily_plan (
-        date TEXT PRIMARY KEY, ts TEXT, bias TEXT, max_trades INTEGER, text TEXT)""",
-    "CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)",
-]
 FIRMS = ["NONE", "FUTUAU", "FUTUINC", "FUTUSG", "FUTUSECURITIES", "FUTUCA", "FUTUMY", "FUTUJP"]
 OPT = re.compile(r"^([A-Z]+)(\d{6})([CP])(\d+)$")
-
-
-def connect(path=None):
-    con = store.connect(path)
-    for s in SCHEMA:
-        con.execute(s)
-    return con
 
 
 def parse(code):
@@ -53,6 +33,50 @@ def parse(code):
         return dict(underlying=u, kind="期权", opt_type="CALL" if cp == "C" else "PUT", strike=int(k) / 1000,
                     expiry=f"20{ymd[:2]}-{ymd[2:4]}-{ymd[4:]}", mult=100)
     return dict(underlying=c, kind="正股", opt_type=None, strike=None, expiry=None, mult=1)
+
+
+# ---------------------------------------------------------------- 开仓还是平仓（纪律程序、今日盈亏、熔断、交易记录共用）
+def side_sign(side):
+    """成交方向 → +1（买入 / 买回）或 -1（卖出 / 卖空）。"""
+    return 1 if str(side).upper() in ("BUY", "BUY_BACK") else -1
+
+
+def open_dir(code, sign):
+    """开仓的方向：买 CALL / 买正股 = 多，买 PUT / 卖空正股 = 空（卖出开仓的期权反过来）。"""
+    p = parse(code)
+    bull = ((p["opt_type"] == "CALL") == (sign > 0)) if p["kind"] == "期权" else sign > 0
+    return "多" if bull else "空"
+
+
+def start_positions(positions, deals):
+    """今天开盘前每个合约的持仓（多为正、空为负）= 现在的持仓 − 今天成交的净数量。
+    空头兼容两种给法：数量本身是负数，或 side（position_side）是 SHORT。"""
+    out = {}
+    for p in positions or []:
+        q = float(p.get("qty") or 0)
+        short = q < 0 or str(p.get("side") or "").upper() == "SHORT"
+        out[p["code"]] = out.get(p["code"], 0.0) + (-abs(q) if short else abs(q))
+    for d in deals:
+        out[d["code"]] = out.get(d["code"], 0.0) - side_sign(d["side"]) * float(d["qty"])
+    return out
+
+
+def mark_opens(deals, start=None):
+    """按时间逐笔判断开仓还是平仓，返回 [(成交, 是否开仓, 这笔之后的持仓)]。
+    看仓位、不看方向字样：moomoo 美股空仓时下「卖出」就是做空（富途 OpenAPI 交易常见问题 Q3），成交里不一定写 SELL_SHORT。
+    空仓时、或和已有仓位同方向 = 开仓。start = 开盘前持仓（start_positions）；读不到持仓时传 None，
+    这时空仓卖出期权当成平掉昨天的仓（只做期权买方），不计入持仓。"""
+    pos = dict(start or {})
+    out = []
+    for d in sorted(deals, key=lambda x: str(x.get("time") or "")):
+        s, p = side_sign(d["side"]), pos.get(d["code"], 0.0)
+        flat = abs(p) < 1e-9
+        if start is None and flat and s < 0 and parse(d["code"])["kind"] == "期权":
+            out.append((d, False, p))
+            continue
+        pos[d["code"]] = p + s * float(d["qty"])
+        out.append((d, flat or (p > 0) == (s > 0), pos[d["code"]]))
+    return out
 
 
 # ---------------------------------------------------------------- 拉成交
@@ -105,7 +129,7 @@ def open_trade_ctx(cfg, log, con):
 
 def sync_fills(cfg, log=print, days=7):
     """把最近 days 天的成交存进 fills（数据库里还没有成交时拉 90 天）。返回 (新增笔数, 说明)。"""
-    con = connect()
+    con = store.connect()
     try:
         if con.execute("SELECT COUNT(*) FROM fills").fetchone()[0] == 0:
             days = 90
@@ -150,14 +174,14 @@ def sync_fills(cfg, log=print, days=7):
 # ---------------------------------------------------------------- 合并成交易
 def build_trades(path=None):
     """用全部成交重建 trades 表（你写的「原因」会保留）。"""
-    con = connect(path)
+    con = store.connect(path)
     try:
         reasons = dict(con.execute("SELECT trade_id, your_reason FROM trades WHERE your_reason IS NOT NULL").fetchall())
         fills = con.execute("SELECT deal_id, ts, code, side, qty, price FROM fills "
                             "WHERE status NOT LIKE '%CANCEL%' AND status NOT LIKE '%FAIL%' ORDER BY ts, deal_id").fetchall()
         open_, done, orphan = {}, [], 0
         for deal_id, ts, code, side, qty, price in fills:
-            sgn = 1 if str(side).upper() in ("BUY", "BUY_BACK") else -1
+            sgn = side_sign(side)
             t = open_.get(code)
             if t is None and sgn < 0 and parse(code)["kind"] == "期权":
                 orphan += 1          # 只做期权买方：没有对应买入的卖出 = 开仓在记录开始之前，跳过
@@ -187,11 +211,7 @@ def build_trades(path=None):
             ao = t["ov"] / t["oq"] if t["oq"] else None
             ac = t["cv"] / t["cq"] if t["cq"] else None
             pnl = (ac - ao) * t["cq"] * p["mult"] * t["sgn"] if (ao is not None and ac is not None) else None
-            long_ = t["sgn"] > 0
-            if p["kind"] == "期权":
-                direction = "多" if (p["opt_type"] == "CALL") == long_ else "空"
-            else:
-                direction = "多" if long_ else "空"
+            direction = open_dir(t["code"], t["sgn"])
             hold = None
             if t["close_ts"]:
                 hold = (dt.datetime.fromisoformat(t["close_ts"]) - dt.datetime.fromisoformat(t["open_ts"])).total_seconds() / 60
@@ -249,7 +269,7 @@ def save_plan(day, text, path=None):
         "中性" if re.search(r"中性|震荡|观望", text) else None
     m = re.search(r"(?:最多|不超过|上限)\s*(\d+)\s*(?:笔|单|次)", text)
     mx = int(m.group(1)) if m else None
-    con = connect(path)
+    con = store.connect(path)
     try:
         with con:
             con.execute("INSERT OR REPLACE INTO daily_plan VALUES (?, ?, ?, ?, ?)",
@@ -260,7 +280,7 @@ def save_plan(day, text, path=None):
 
 
 def get_plan(day, path=None):
-    con = connect(path)
+    con = store.connect(path)
     try:
         r = con.execute("SELECT bias, max_trades, text, ts FROM daily_plan WHERE date = ?", (str(day),)).fetchone()
         return dict(bias=r[0], max_trades=r[1], text=r[2], ts=r[3]) if r else None
@@ -274,7 +294,7 @@ def set_reason(text, path=None):
     if not m:
         return "格式：原因 代码 你的原因（例如：原因 NVDA 看到突破忍不住追了）"
     key, why = m.group(1).upper(), m.group(2).strip()
-    con = connect(path)
+    con = store.connect(path)
     try:
         r = con.execute("SELECT trade_id, contract, date FROM trades WHERE (underlying = ? OR contract = ?) "
                         "ORDER BY (your_reason IS NULL) DESC, open_ts DESC LIMIT 1", (key, key)).fetchone()

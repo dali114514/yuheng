@@ -94,7 +94,7 @@ def scalp_exits(o, h, l, c, e, d, atr):
 
 
 def opt_returns(tmin, e, xs, px_in, px_outs, d, iv, spread, fee_frac):
-    T0 = (I.DTE_TRADING * 390 + 16 * 60 - tmin[e] + 1) / I.YEAR_MIN
+    T0 = I.years_left(tmin[e])
     T1 = T0 - (tmin[xs] - tmin[e] + 1) / I.YEAR_MIN
     p0, _ = I.bs(px_in, px_in, T0, iv, d == 1)
     p1, _ = I.bs(np.asarray(px_outs), px_in, T1, iv, d == 1)
@@ -137,7 +137,7 @@ def run_symbol(code, qqq_reg):
         tmin = g.index.hour.values * 60 + g.index.minute.values
         atr, iv = float(row["atr_prev"]), float(row["iv"])
         gap = (o[0] - row["pc"]) / atr
-        gcls = "big_down" if gap <= -0.75 else "down" if gap <= -0.25 else "big_up" if gap >= 0.75 else "up" if gap >= 0.25 else "flat"
+        gcls = I.gap_class(gap)
         ds = str(day)
         period = "is" if ds < I.SPLIT else "oos"
         panic = 1 if qqq_reg.get(ds) == "panic" else 0
@@ -297,6 +297,8 @@ def report(path=None):
           "| 出场 | 毛·保守 | 毛·乐观 | 同根两碰 | 净 | 期权 1% | 期权 3% |", "| --- | --- | --- | --- | --- | --- | --- |"]
     for ci, cmb in enumerate(combos):
         r = _st(*_agg(d, liquid, "rand", ci))
+        if r is None:
+            continue
         L.append(f"| {_key_combo(cmb)} | {pct(r['gc'])} | {pct(r['go'])} | {r['amb']:.0%} | {pct(r['net'])} | {r['o1'] * 100:+.1f}% | {r['o3'] * 100:+.1f}% |")
     for title, gap, panic in (("三、今天这种行情：QQQ「恐慌急跌」的日子（大票池）", "all", 1),
                               ("四、QQQ「恐慌急跌」+ 这只股票大幅低开（预案里检验通过的分支就在这种开盘）", "big_down", 1)):
@@ -308,8 +310,9 @@ def report(path=None):
             if r is None:
                 continue
             rr = _st(*_agg(d, liquid, "rand", ci, gap, panic))
+            rr_txt = f"{pct(rr['net'])} / {rr['o3'] * 100:+.1f}%" if rr is not None else "— / —"
             L.append(f"| {SID_NAMES[sid]} | {_key_combo(combos[ci])} | {r['n']}（{r['n_is']} / {r['n_oos']}） | {pct(r['net'])}（±{r['ci'] * 100:.2f}） | "
-                     f"{pct(r['net_is'])} / {pct(r['net_oos'])} | {r['o1'] * 100:+.1f}% | {r['o3'] * 100:+.1f}% | {pct(rr['net'])} / {rr['o3'] * 100:+.1f}% |")
+                     f"{pct(r['net_is'])} / {pct(r['net_oos'])} | {r['o1'] * 100:+.1f}% | {r['o3'] * 100:+.1f}% | {rr_txt} |")
     L += ["", "## 五、成本和目标比一比（今天的价格）", "",
           "| 股票 | 现价 | 日线 ATR | 往返成本（$0.04/股）占 ATR | 0.05 ATR 目标 = | 平值 3 天期权 | 期权每张往返成本（价差 3% + $2） |",
           "| --- | --- | --- | --- | --- | --- | --- |"]

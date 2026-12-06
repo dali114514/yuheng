@@ -1,0 +1,12 @@
+# 代码检查（python -m ruff check 程序）：只查会出错的地方，外加这个项目自己的一条规矩
+[lint]
+select = ["F", "E402", "TID251"]
+
+# 数据库的路径、建表语句、打开方式只写在 store.py；别的文件直接连 SQLite 就报错，免得又散回各个文件
+[lint.flake8-tidy-imports.banned-api]
+"sqlite3.connect".msg = "用 store.connect()（trading.db）/ store.bars()（K 线库）/ osutil.db_ro(路径)（只读）打开数据库"
+
+[lint.per-file-ignores]
+"程序/store.py" = ["TID251"]
+"程序/osutil.py" = ["TID251"]    # db_ro：只读打开
+"程序/sync.py" = ["TID251"]      # 用 SQLite 自带的备份接口复制一份库
