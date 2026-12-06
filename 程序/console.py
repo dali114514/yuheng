@@ -17,15 +17,15 @@ import subprocess
 import sys
 import threading
 import time
-import traceback
-import urllib.parse
 import webbrowser
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+from flask import request
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import osutil  # noqa: E402
+import web     # noqa: E402
 from console_jobs import (ARCH, CHILD_ENV, JOBS, SUP, _CFG_LOCK, _JOBS_LOCK, find_procs, kill_all, log,  # noqa: E402
                           restart_bot, run_job, run_tool, stop_tool, tools_view)
 
@@ -394,147 +394,111 @@ def quit_all():
     threading.Timer(0.5, lambda: os._exit(0)).start()
 
 
-# ================================================================ 网页
-def _host_ok(host_hdr):
-    """防 DNS 重绑定：只认本机地址。"""
-    if not host_hdr or any(ch in host_hdr for ch in ("@", "/", "\\", " ", "\t", "\r", "\n")):
-        return False
-    try:
-        h = (urllib.parse.urlsplit("//" + host_hdr).hostname or "").lower()
-    except Exception:
-        return False
-    return h in ("127.0.0.1", "localhost", "::1")
+# ================================================================ 网页（地址在这里，Flask 外壳在 web.py）
+WEB = web.app("console", web.local_only(PORT), files=("cyber.js", "yuheng.css", "report.css"), on_error=log)
 
 
-class H(BaseHTTPRequestHandler):
-    def log_message(self, *a):
-        pass
+def _data_json(*parts):
+    f = HERE.joinpath("data", *parts)
+    return web.reply(f.read_bytes() if f.exists() else {"missing": True})
 
-    def _send(self, code, body, ctype="application/json; charset=utf-8"):
-        b = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False, default=str).encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(b)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(b)
 
-    def do_GET(self):
-        if not _host_ok(self.headers.get("Host")):
-            return self._send(403, {"error": "forbidden"})
-        try:
-            if self.path in ("/", "/index.html"):
-                import version
-                self._send(200, version.page(HERE / "console.html"), "text/html; charset=utf-8")
-            elif self.path in ("/cyber.js", "/yuheng.css", "/report.css"):
-                self._send(200, (HERE / self.path[1:]).read_bytes(),
-                           "text/css; charset=utf-8" if self.path.endswith(".css") else "application/javascript; charset=utf-8")
-            elif self.path.startswith("/brand/"):       # 玉衡标志素材（只认 brand 目录下的文件名）
-                name = self.path.removeprefix("/brand/").split("?")[0]
-                brand = (HERE / "brand").resolve()
-                f = (brand / name).resolve()
-                if "/" in name or "\\" in name or ".." in name or f.parent != brand or not f.is_file():
-                    return self._send(404, {"error": "not found"})
-                self._send(200, f.read_bytes(), "image/png" if name.endswith(".png") else "image/x-icon")
-            elif self.path.split("?")[0] in ("/pre", "/premarket.html"):     # 盘前分析：每只股票一块，点开看形态概率
-                import version
-                self._send(200, version.page(HERE / "premarket.html"), "text/html; charset=utf-8")
-            elif self.path.split("?")[0] == "/api/pre":
-                import premarket
-                self._send(200, premarket.build(max_age=0 if "force=1" in self.path else 60))
-            elif self.path.split("?")[0] in ("/lib", "/lib.html"):
-                import version
-                self._send(200, version.page(HERE / "lib.html"), "text/html; charset=utf-8")
-            elif self.path == "/api/intraday":           # 日内策略库汇总（intraday.py 生成）
-                f = HERE / "data" / "日内策略库" / "index.json"
-                self._send(200, f.read_bytes() if f.exists() else {"missing": True})
-            elif self.path == "/api/sizing":             # 仓位方案回测（sizing.py 生成）
-                f = HERE / "data" / "日内策略库" / "sizing.json"
-                self._send(200, f.read_bytes() if f.exists() else {"missing": True})
-            elif self.path == "/api/playbook":           # 今日预案（playbook.py 生成）
-                f = HERE / "data" / "策略库" / "playbook.json"
-                self._send(200, f.read_bytes() if f.exists() else {"missing": True})
-            elif self.path == "/api/lib":                # 策略库：汇总（stratlib.py 生成）
-                f = HERE / "data" / "策略库" / "index.json"
-                self._send(200, f.read_bytes() if f.exists() else {"missing": True})
-            elif self.path.startswith("/api/lib/"):      # 策略库：单只股票
-                code = urllib.parse.unquote(self.path.removeprefix("/api/lib/")).upper()
-                f = HERE / "data" / "策略库" / f"{code}.json"
-                if not code.replace(".", "").isalnum() or code == "INDEX" or not f.exists():
-                    return self._send(404, {"error": f"没有 {code} 的策略库结果"})
-                self._send(200, f.read_bytes())
-            elif self.path.startswith("/api/job"):       # 单个工具的输出（策略库页轮询用）
-                key = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("key", [""])[0]
-                with _JOBS_LOCK:
-                    j = dict(JOBS.get(key) or {})
-                self._send(200, {"running": bool(j.get("running")), "ok": j.get("ok"), "out": j.get("out", "")[-20000:]})
-            elif self.path == "/api/pos":
-                import roll
-                self._send(200, roll.snapshot(None))
-            elif self.path == "/api/ping":
-                self._send(200, {"ok": True})
-            elif self.path == "/api/status":
-                self._send(200, status())
-            elif self.path == "/api/c2":
-                self._send(200, c2_status())
-            elif self.path == "/api/today":
-                self._send(200, today())
-            elif self.path == "/api/settings":
-                self._send(200, settings_view())
-            elif self.path == "/api/tools":
-                self._send(200, tools_view())
-            else:
-                self._send(404, {"error": "not found"})
-        except Exception as e:
-            log("网页出错：" + traceback.format_exc())
-            self._send(500, {"error": f"{type(e).__name__}: {e}"})
+@WEB.get("/")
+@WEB.get("/index.html")
+def _home():
+    return web.page("console.html")
 
-    def do_POST(self):
-        if not _host_ok(self.headers.get("Host")):
-            return self._send(403, {"error": "forbidden"})
-        if self.headers.get("Origin") not in (None, f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}", f"http://[::1]:{PORT}"):
-            return self._send(403, {"error": "forbidden"})
-        try:
-            n = int(self.headers.get("Content-Length") or 0)
-            d = json.loads(self.rfile.read(n) or b"{}")
-            if self.path == "/api/settings":
-                return self._send(200, {"value": settings_save(d.get("path"), d.get("value"))})
-            if self.path == "/api/action":
-                a = d.get("name")
-                if a == "restart_bot":
-                    restart_bot()
-                elif a == "tool":
-                    ok, msg = run_tool(d.get("key"), d.get("code"))
-                    return self._send(200 if ok else 400, {"ok": True, "msg": msg} if ok else {"error": msg})
-                elif a == "tool_stop":
-                    return self._send(200, {"ok": stop_tool(d.get("key"))})
-                elif a == "data":
-                    open_path(BASE / "数据")
-                elif a == "today_dir":
-                    import today as T
-                    open_path(T.folder())
-                elif a == "trainer":
-                    threading.Thread(target=open_trainer, daemon=True).start()
-                elif a == "dash":
-                    threading.Thread(target=open_dash, daemon=True).start()
-                elif a == "sync_now":
-                    import sync
-                    run_job("E盘同步", lambda: sync.run(load_cfg()))
-                elif a == "reports":
-                    osutil.open_path(REPORT_DIR)
-                elif a == "quit":
-                    self._send(200, {"ok": True})
-                    if not _QUITTING.is_set():
-                        _QUITTING.set()
-                        threading.Thread(target=quit_all, daemon=True).start()
-                    return
-                else:
-                    return self._send(400, {"error": "未知操作"})
-                return self._send(200, {"ok": True})
-            self._send(404, {"error": "not found"})
-        except Exception as e:
-            log("网页出错：" + traceback.format_exc())
-            self._send(500, {"error": f"{type(e).__name__}: {e}"})
+
+@WEB.get("/pre")
+@WEB.get("/premarket.html")
+def _pre_page():                        # 盘前分析：每只股票一块，点开看形态概率
+    return web.page("premarket.html")
+
+
+@WEB.get("/lib")
+@WEB.get("/lib.html")
+def _lib_page():
+    return web.page("lib.html")
+
+
+@WEB.get("/api/pre")
+def _pre():
+    import premarket
+    return web.reply(premarket.build(max_age=0 if request.args.get("force") == "1" else 60))
+
+
+for _path, _parts in {"/api/intraday": ("日内策略库", "index.json"),    # 日内策略库汇总（intraday.py 生成）
+                      "/api/sizing": ("日内策略库", "sizing.json"),     # 仓位方案回测（sizing.py）
+                      "/api/playbook": ("策略库", "playbook.json"),     # 今日预案（playbook.py）
+                      "/api/lib": ("策略库", "index.json")}.items():    # 策略库汇总（stratlib.py）
+    WEB.add_url_rule(_path, _path, lambda p=_parts: _data_json(*p))
+for _path, _fn in {"/api/ping": lambda: {"ok": True}, "/api/status": status, "/api/c2": c2_status, "/api/today": today,
+                   "/api/settings": settings_view, "/api/tools": tools_view}.items():
+    WEB.add_url_rule(_path, _path, lambda f=_fn: web.reply(f()))
+
+
+@WEB.get("/api/lib/<code>")             # 策略库：单只股票
+def _lib_code(code):
+    code = code.upper()
+    f = HERE / "data" / "策略库" / f"{code}.json"
+    if not code.replace(".", "").isalnum() or code == "INDEX" or not f.exists():
+        return web.reply({"error": f"没有 {code} 的策略库结果"}, 404)
+    return web.reply(f.read_bytes())
+
+
+@WEB.get("/api/job")                    # 单个工具的输出（策略库页轮询用）
+def _job():
+    with _JOBS_LOCK:
+        j = dict(JOBS.get(request.args.get("key", "")) or {})
+    return web.reply({"running": bool(j.get("running")), "ok": j.get("ok"), "out": j.get("out", "")[-20000:]})
+
+
+@WEB.get("/api/pos")
+def _pos():
+    import roll
+    return web.reply(roll.snapshot(None))
+
+
+@WEB.post("/api/settings")
+def _settings_save():
+    d = web.body()
+    return web.reply({"value": settings_save(d.get("path"), d.get("value"))})
+
+
+def _open_today():
+    import today as T
+    open_path(T.folder())
+
+
+def _sync_now():
+    import sync
+    run_job("E盘同步", lambda: sync.run(load_cfg()))
+
+
+ACTIONS = {"restart_bot": restart_bot, "data": lambda: open_path(BASE / "数据"), "today_dir": _open_today,
+           "trainer": lambda: threading.Thread(target=open_trainer, daemon=True).start(),
+           "dash": lambda: threading.Thread(target=open_dash, daemon=True).start(),
+           "sync_now": _sync_now, "reports": lambda: open_path(REPORT_DIR)}
+
+
+@WEB.post("/api/action")
+def _action():
+    d = web.body()
+    a = d.get("name")
+    if a == "tool":
+        ok, msg = run_tool(d.get("key"), d.get("code"))
+        return web.reply({"ok": True, "msg": msg} if ok else {"error": msg}, 200 if ok else 400)
+    if a == "tool_stop":
+        return web.reply({"ok": stop_tool(d.get("key"))})
+    if a == "quit":
+        if not _QUITTING.is_set():
+            _QUITTING.set()
+            threading.Thread(target=quit_all, daemon=True).start()     # 先同步再关，响应先回去
+        return web.reply({"ok": True})
+    if a not in ACTIONS:
+        return web.reply({"error": "未知操作"}, 400)
+    ACTIONS[a]()
+    return web.reply({"ok": True})
 
 
 def clean_start():
@@ -563,7 +527,7 @@ def clean_start():
 def main(open_window=True, supervise=True):
     url = f"http://127.0.0.1:{PORT}/"
     clean_start()                                # 每次打开都从干净的状态开始
-    srv = ThreadingHTTPServer(("127.0.0.1", PORT), H)
+    srv = web.server(WEB, "127.0.0.1", PORT)
     log("控制台启动")
     osutil.keep_awake()                          # 控制台开着时电脑不睡眠（macOS caffeinate / Windows 系统接口）
     signal.signal(signal.SIGTERM, lambda *a: quit_all())

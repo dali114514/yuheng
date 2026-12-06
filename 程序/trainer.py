@@ -14,17 +14,16 @@
 控制台右上角「盘感训练」打开，浏览器里做题。
 """
 import datetime as dt
-import json
 import random
 import re
 import sys
 import threading
 import uuid
 import webbrowser
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pandas as pd
+from flask import request
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -33,6 +32,7 @@ import c2         # noqa: E402
 import history    # noqa: E402
 import outcomes   # noqa: E402
 import store      # noqa: E402
+import web        # noqa: E402
 
 PORT = 8765
 VERSION = int(Path(__file__).stat().st_mtime)          # 控制台用它判断正在跑的是不是最新版
@@ -479,81 +479,55 @@ def stats():
                 skip_sig=dict(n=len(skipped_sig), rule_win=sum(1 for r in skipped_sig if r[3] == "目标")))
 
 
-def _host_ok(host_hdr):
-    """防 DNS 重绑定：只认本机地址。"""
-    if not host_hdr or any(ch in host_hdr for ch in ("@", "/", "\\", " ", "\t", "\r", "\n")):
-        return False
-    try:
-        from urllib.parse import urlsplit
-        h = (urlsplit("//" + host_hdr).hostname or "").lower()
-    except Exception:
-        return False
-    return h in ("127.0.0.1", "localhost", "::1")
+# ================================================================ 网页（地址在这里，Flask 外壳在 web.py）
+WEB = web.app("trainer", web.local_only(PORT), files=("yuheng.css",))
 
 
-class H(BaseHTTPRequestHandler):
-    def log_message(self, *a):
-        pass
+def _num(x):
+    return float(x) if x not in (None, "") else None
 
-    def _send(self, code, body, ctype="application/json; charset=utf-8"):
-        b = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(b)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(b)
 
-    def do_GET(self):
-        if not _host_ok(self.headers.get("Host")):
-            return self._send(403, {"error": "forbidden"})
-        try:
-            if self.path in ("/", "/index.html"):
-                import version
-                self._send(200, version.page(HERE / "trainer.html"), "text/html; charset=utf-8")
-            elif self.path == "/yuheng.css":
-                self._send(200, (HERE / "yuheng.css").read_bytes(), "text/css; charset=utf-8")
-            elif self.path.startswith("/brand/"):       # 玉衡标志素材（只认 brand 目录下的文件名）
-                name = self.path.removeprefix("/brand/").split("?")[0]
-                brand = (HERE / "brand").resolve()
-                f = (brand / name).resolve()
-                if "/" in name or "\\" in name or ".." in name or f.parent != brand or not f.is_file():
-                    return self._send(404, {"error": "not found"})
-                self._send(200, f.read_bytes(), "image/png" if name.endswith(".png") else "image/x-icon")
-            elif self.path.startswith("/api/new"):
-                self._send(200, new_drill("c2" if "mode=c2" in self.path else "step" if "mode=step" in self.path else "judge"))
-            elif self.path.startswith("/api/step"):
-                self._send(200, step(self.path.split("id=")[-1]))
-            elif self.path.startswith("/api/version"):
-                self._send(200, dict(version=VERSION))
-            elif self.path.startswith("/api/stats"):
-                self._send(200, stats())
-            else:
-                self._send(404, {"error": "not found"})
-        except Exception as e:
-            self._send(500, {"error": f"{type(e).__name__}: {e}"})
+@WEB.get("/")
+@WEB.get("/index.html")
+def _home():
+    return web.page("trainer.html")
 
-    def do_POST(self):
-        if not _host_ok(self.headers.get("Host")):
-            return self._send(403, {"error": "forbidden"})
-        if self.headers.get("Origin") not in (None, f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}", f"http://[::1]:{PORT}"):
-            return self._send(403, {"error": "forbidden"})
-        try:
-            n = int(self.headers.get("Content-Length") or 0)
-            d = json.loads(self.rfile.read(n) or b"{}")
-            f = lambda x: float(x) if x not in (None, "") else None
-            if self.path.startswith("/api/answer_step"):
-                self._send(200, answer_step(d.get("id"), d.get("call"), f(d.get("stop")), f(d.get("target"))))
-            elif self.path.startswith("/api/answer"):
-                self._send(200, answer(d.get("id"), d.get("call"), f(d.get("stop")), f(d.get("target"))))
-            else:
-                self._send(404, {"error": "not found"})
-        except Exception as e:
-            self._send(500, {"error": f"{type(e).__name__}: {e}"})
+
+@WEB.get("/api/new")
+def _new():
+    m = request.args.get("mode")
+    return web.reply(new_drill(m if m in ("c2", "step") else "judge"))
+
+
+@WEB.get("/api/step")
+def _step():
+    return web.reply(step(request.args.get("id", "")))
+
+
+@WEB.get("/api/version")
+def _version():
+    return web.reply(dict(version=VERSION))
+
+
+@WEB.get("/api/stats")
+def _stats():
+    return web.reply(stats())
+
+
+@WEB.post("/api/answer")
+def _answer():
+    d = web.body()
+    return web.reply(answer(d.get("id"), d.get("call"), _num(d.get("stop")), _num(d.get("target"))))
+
+
+@WEB.post("/api/answer_step")
+def _answer_step():
+    d = web.body()
+    return web.reply(answer_step(d.get("id"), d.get("call"), _num(d.get("stop")), _num(d.get("target"))))
 
 
 def main(open_browser=True):
-    srv = ThreadingHTTPServer(("127.0.0.1", PORT), H)
+    srv = web.server(WEB, "127.0.0.1", PORT)
     url = f"http://127.0.0.1:{PORT}/"
     print("=" * 50)
     import version

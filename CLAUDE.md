@@ -24,7 +24,7 @@
 ```text
 玉衡5.0/
 ├─ CLAUDE.md            本文件
-├─ 数据结构.md          技术结构（原生 HTML/JS + Python + SQLite）、数据库表、JSON 格式、接口、策略 id
+├─ 数据结构.md          技术结构（Flask + 原生 HTML/JS + Python + SQLite）、数据库表、JSON 格式、接口、策略 id
 ├─ 回测结论.md          检验过的打法 / 策略的回测结论（交易者问到时先读，如实说）
 ├─ 设置.json            全部设置（含密钥，见上）
 ├─ 个股设置.xlsx         个股参数和名称
@@ -279,6 +279,7 @@ arch -arm64 程序/.venv/bin/python 程序/<脚本>.py
 | pa_backtest.py / h2_backtest.py | 玉衡带来的杰明价格行为、熊猫高二规则（策略库调用） |
 | trainer.py | 盘感训练（网页 8765，含「C2 入场（1 分钟）」专项） |
 | console.py | 控制台和进程守护 |
+| web.py | 三个网页（控制台、盯盘界面、盘感训练）共用的 Flask 外壳：本机 / Tailscale 检查、静态文件、出错返回 JSON |
 | bot.py | Discord 机器人和全部定时任务 |
 | grokscan.py / reddit_watch.py / briefing.py / nightly.py | Grok 推特、Reddit 热度、新闻和日历来源、夜盘复盘 |
 

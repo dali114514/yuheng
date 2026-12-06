@@ -13,14 +13,12 @@ import json
 import sys
 import threading
 import time
-import traceback
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
+from flask import request
 
 HERE = Path(__file__).resolve().parent
 BASE = HERE.parent
@@ -30,6 +28,7 @@ import ladder    # noqa: E402
 import osutil    # noqa: E402
 import patterns  # noqa: E402
 import store     # noqa: E402
+import web       # noqa: E402
 from dash_verdict import near_r, pos_label, pos_levels, preopen_strat, set_strategy, strat_opts, verdict  # noqa: E402
 
 PORT = 8767
@@ -608,14 +607,10 @@ def ts_url():
 
 def _host_ok(host_hdr):
     """防 DNS 重绑定：只认本机地址；开了共享时，再认 Tailscale IP 和 .ts.net 机器名。"""
-    if not host_hdr or any(ch in host_hdr for ch in ("@", "/", "\\", " ", "\t", "\r", "\n")):
+    h = web.host_name(host_hdr)
+    if h is None:
         return False
-    try:
-        from urllib.parse import urlsplit
-        h = (urlsplit("//" + host_hdr).hostname or "").lower()
-    except Exception:
-        return False
-    if h in ("127.0.0.1", "localhost", "::1"):
+    if h in web.LOCAL_NAMES:
         return True
     if not share_on():
         return False
@@ -628,114 +623,109 @@ def _host_ok(host_hdr):
         return False
 
 
-class H(BaseHTTPRequestHandler):
-    def log_message(self, *a):
-        pass
-
-    def _ok(self):
-        if allowed(self.client_address[0]) and _host_ok(self.headers.get("Host")):
-            return True
-        self._send(403, {"error": "只对本机和 Tailscale 共享的设备开放"})
+def _local():
+    """请求是不是从这台电脑来的（改策略、打分卡、观察名单只限本机）。"""
+    try:
+        return ipaddress.ip_address((request.remote_addr or "").split("%")[0]).is_loopback
+    except Exception:
         return False
 
-    def _local(self):
-        try:
-            return ipaddress.ip_address(self.client_address[0].split("%")[0]).is_loopback
-        except Exception:
-            return False
 
-    def _send(self, code, body, ctype="application/json; charset=utf-8"):
-        b = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False, default=lambda x: None if x != x else str(x)).encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(b)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(b)
+def _guard():
+    if not (allowed(request.remote_addr or "") and _host_ok(request.headers.get("Host"))):
+        return "只对本机和 Tailscale 共享的设备开放"
+    o = request.headers.get("Origin")
+    if request.method == "POST" and o is not None and o != f"http://{request.headers.get('Host')}":   # 只接受本页面自己发的修改
+        return "forbidden"
+    return None
 
-    def do_GET(self):
-        if not self._ok():
-            return
-        try:
-            u = urlparse(self.path)
-            q = parse_qs(u.query)
-            if u.path in ("/", "/index.html"):
-                import version
-                self._send(200, version.page(HERE / "dash.html"), "text/html; charset=utf-8")
-            elif u.path in ("/cyber.js", "/yuheng.css"):
-                self._send(200, (HERE / u.path[1:]).read_bytes(),
-                           "text/css; charset=utf-8" if u.path.endswith(".css") else "application/javascript; charset=utf-8")
-            elif u.path.startswith("/brand/"):          # 玉衡标志素材（只认 brand 目录下的文件名）
-                name = u.path.removeprefix("/brand/")
-                brand = (HERE / "brand").resolve()
-                f = (brand / name).resolve()
-                if "/" in name or "\\" in name or ".." in name or f.parent != brand or not f.is_file():
-                    return self._send(404, {"error": "not found"})
-                self._send(200, f.read_bytes(), "image/png" if name.endswith(".png") else "image/x-icon")
-            elif u.path == "/api/version":
-                self._send(200, dict(version=VERSION))
-            elif u.path == "/api/list":
-                self._send(200, overview(q))
-            elif u.path == "/api/detail":
-                res = detail((q.get("code") or ["QQQ"])[0].upper(), q)
-                res["can_edit"] = self._local()
-                self._send(200, res)
-            elif u.path == "/api/pos":
-                import roll
-                self._send(200, roll.snapshot(LIVE.bars if market_open() else None))
-            elif u.path == "/api/similar":
-                self._send(200, similar((q.get("code") or ["QQQ"])[0].upper(), q))
-            elif u.path == "/png":
-                f = Path((q.get("f") or [""])[0]).name
-                p = (REPLAY_DIR if (q.get("src") or [""])[0] == "r" else HOT) / f
-                if f.endswith(".png") and p.exists():
-                    self._send(200, p.read_bytes(), "image/png")
-                else:
-                    self._send(404, {"error": "not found"})
-            else:
-                self._send(404, {"error": "not found"})
-        except Exception as e:
-            print(traceback.format_exc(), flush=True)
-            self._send(500, {"error": f"{type(e).__name__}: {e}"})
 
-    def do_POST(self):
-        if not self._ok():
-            return
-        o = self.headers.get("Origin")
-        if o is not None and o != f"http://{self.headers.get('Host')}":       # 只接受本页面自己发的修改
-            return self._send(403, {"error": "forbidden"})
-        try:
-            n = int(self.headers.get("Content-Length") or 0)
-            d = json.loads(self.rfile.read(n) or b"{}")
-            if self.path == "/api/strategy":                 # 改选定策略：只限本机（共享给同事的设备不能改纪律）
-                if not self._local():
-                    return self._send(403, {"error": "只能在本机改策略"})
-                try:
-                    return self._send(200, set_strategy(d))
-                except ValueError as e:
-                    return self._send(400, {"error": str(e)})
-            if self.path == "/api/scorecard":                # 打分卡：只限本机
-                if not self._local():
-                    return self._send(403, {"error": "只能在本机记打分卡"})
-                try:
-                    return self._send(200, scorecard_add(d))
-                except ValueError as e:
-                    return self._send(400, {"error": str(e)})
-            if self.path == "/api/watch":
-                if not self._local():
-                    return self._send(403, {"error": "只能在本机改观察名单"})
-                import today
-                return self._send(200, {"watch": set_watch(today.session_day(), d.get("codes") or [])})
-            self._send(404, {"error": "not found"})
-        except Exception as e:
-            self._send(500, {"error": f"{type(e).__name__}: {e}"})
+# ================================================================ 网页（地址在这里，Flask 外壳在 web.py）
+WEB = web.app("dash", _guard, files=("cyber.js", "yuheng.css"))
+
+
+def _q():
+    return request.args.to_dict(flat=False)      # {参数: [值, …]}
+
+
+def _code():
+    return request.args.get("code", "QQQ").upper()
+
+
+@WEB.get("/")
+@WEB.get("/index.html")
+def _home():
+    return web.page("dash.html")
+
+
+@WEB.get("/api/version")
+def _version():
+    return web.reply(dict(version=VERSION))
+
+
+@WEB.get("/api/list")
+def _list():
+    return web.reply(overview(_q()))
+
+
+@WEB.get("/api/detail")
+def _detail():
+    res = detail(_code(), _q())
+    res["can_edit"] = _local()
+    return web.reply(res)
+
+
+@WEB.get("/api/pos")
+def _pos():
+    import roll
+    return web.reply(roll.snapshot(LIVE.bars if market_open() else None))
+
+
+@WEB.get("/api/similar")
+def _similar():
+    return web.reply(similar(_code(), _q()))
+
+
+@WEB.get("/png")
+def _png():
+    f = Path(request.args.get("f", "")).name
+    p = (REPLAY_DIR if request.args.get("src") == "r" else HOT) / f
+    if f.endswith(".png") and p.exists():
+        return web.reply(p.read_bytes(), ctype="image/png")
+    return web.reply({"error": "not found"}, 404)
+
+
+def _local_edit(what, fn):
+    """只限本机的修改；ValueError = 填得不对（400）。"""
+    if not _local():
+        return web.reply({"error": f"只能在本机{what}"}, 403)
+    try:
+        return web.reply(fn(web.body()))
+    except ValueError as e:
+        return web.reply({"error": str(e)}, 400)
+
+
+@WEB.post("/api/strategy")              # 改选定策略（共享给同事的设备不能改纪律）
+def _strategy():
+    return _local_edit("改策略", set_strategy)
+
+
+@WEB.post("/api/scorecard")
+def _scorecard():
+    return _local_edit("记打分卡", scorecard_add)
+
+
+@WEB.post("/api/watch")
+def _watch():
+    import today
+    return _local_edit("改观察名单", lambda d: {"watch": set_watch(today.session_day(), d.get("codes") or [])})
 
 
 def main(open_browser=False):
     import today
     threading.Thread(target=warm, args=(lambda: get_watch(today.session_day()),), daemon=True).start()
     host = "0.0.0.0" if share_on() else "127.0.0.1"         # 开了共享才对外监听；每个请求还会再查一次来源
-    srv = ThreadingHTTPServer((host, PORT), H)
+    srv = web.server(WEB, host, PORT)
     url = f"http://127.0.0.1:{PORT}/"
     print(f"盯盘界面：{url}", flush=True)
     if open_browser:
