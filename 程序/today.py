@@ -251,5 +251,5 @@ def make_full(cfg, log=print, run_grok=True, want_brief=False):
 
 
 if __name__ == "__main__":
-    import macro_report as mr
-    print(make_full(mr.load_config(), log=None) if "--full" in sys.argv else make_pack(mr.load_config()))
+    import osutil
+    print(make_full(osutil.load_cfg(), log=None) if "--full" in sys.argv else make_pack(osutil.load_cfg()))

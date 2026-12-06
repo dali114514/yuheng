@@ -25,7 +25,6 @@ import datetime as dt
 import json
 import math
 import random
-import sqlite3
 import statistics as st
 import sys
 from pathlib import Path
@@ -1111,7 +1110,8 @@ def build_symbol(code: str, rows: list[dict], vix: dict[str, float]) -> dict:
 # ================================================================ 数据：history.db 日线 + VIX
 
 def load_bars(codes=None) -> dict[str, list[dict]]:
-    con = sqlite3.connect(Path(DB).resolve().as_uri() + "?mode=ro", uri=True)      # 只读打开
+    import osutil
+    con = osutil.db_ro(DB)      # 只读打开
     try:
         q = "SELECT code, substr(ts,1,10), open, high, low, close, volume FROM bars_1d"
         args = ()

@@ -189,5 +189,5 @@ def run(cfg, full=False, log=lambda *a: None):
 if __name__ == "__main__":
     import sys
     sys.path.insert(0, str(HERE))
-    import macro_report as mr
-    print(run(mr.load_config(), full="--full" in sys.argv, log=print))
+    import osutil
+    print(run(osutil.load_cfg(), full="--full" in sys.argv, log=print))

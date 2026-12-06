@@ -119,11 +119,11 @@ def run(codes):
 
 
 def check():
-    import sqlite3
     if not LONG.exists():
         print("还没有长期库")
         return
-    c = sqlite3.connect(Path(LONG).resolve().as_uri() + "?mode=ro", uri=True)
+    import osutil
+    c = osutil.db_ro(LONG)
     try:
         q = c.execute("SELECT DISTINCT substr(ts,1,10) d FROM bars_1m WHERE code='QQQ'").fetchall()
         qdays = {r[0] for r in q}

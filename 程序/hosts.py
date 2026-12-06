@@ -6,7 +6,6 @@
     主机地址   局域网 IP（在家时最快），例如 <主机的局域网地址>
     外网地址   主机的 Tailscale 地址（100. 开头）或 Tailscale 机器名；不在家时自动走这个
 """
-import socket
 import time
 
 _CACHE = {}          # (候选地址, 端口) → (时间, 地址, 线路)
@@ -14,11 +13,8 @@ TTL = 60
 
 
 def _open(host, port, timeout):
-    try:
-        with socket.create_connection((host, int(port)), timeout=timeout):
-            return True
-    except Exception:
-        return False
+    import osutil
+    return osutil.port_open(host, port, timeout=timeout)
 
 
 def pick(lan, wan, port):

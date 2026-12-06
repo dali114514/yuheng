@@ -233,8 +233,8 @@ def check(cfg):
 
 
 if __name__ == "__main__":
-    import macro_report as mr
-    cfg = mr.load_config()
+    import osutil
+    cfg = osutil.load_cfg()
     if "--check" in sys.argv:
         check(cfg)
     elif "--backfill" in sys.argv:

@@ -10,7 +10,6 @@
 import datetime as dt
 import json
 import re
-import ssl
 import sys
 import time
 import urllib.request
@@ -43,11 +42,8 @@ CAL_CN = {
 
 
 def _ctx():
-    try:
-        import certifi
-        return ssl.create_default_context(cafile=certifi.where())
-    except Exception:
-        return ssl.create_default_context()
+    import osutil
+    return osutil.ssl_ctx()
 
 
 def _get_json(url, timeout=15):
@@ -61,8 +57,8 @@ def _local_tz():
 
 
 def _clip(s, n):
-    s = re.sub(r"\s+", " ", s or "").strip()
-    return s if len(s) <= n else s[: n - 1] + "…"
+    import osutil
+    return osutil.clip(s, n)
 
 
 # ================================================================ 一、经济日历
@@ -333,9 +329,19 @@ def _link(item, n=60):
 
 def macro_view(cfg, log):
     """用玉衡5.0自己的六指标框架给一句市场环境结论。"""
+    import copy
     import macro_report as mr
-    data, _ = mr.fetch_data(cfg)
-    A = mr.analyze(data, cfg)
+    def _merge(base, over):
+        out = copy.deepcopy(base)
+        for k, v in (over or {}).items():
+            if isinstance(v, dict) and isinstance(out.get(k), dict):
+                out[k] = _merge(out[k], v)
+            else:
+                out[k] = v
+        return out
+    mcfg = _merge(mr.DEFAULT_CONFIG, cfg)
+    data, _ = mr.fetch_data(mcfg)
+    A = mr.analyze(data, mcfg)
     top = [a[1] for a in A["alerts"] if a[0] == "高"][:2] or [a[1] for a in A["alerts"] if a[0] == "中"][:1]
     return f"{A['verdict']}（综合分 {A['score']:+d}）" + (f"；{'；'.join(top)}" if top else ""), A
 
@@ -510,7 +516,7 @@ def _split(parts):
 
 
 if __name__ == "__main__":
-    import macro_report as mr
-    for m in build(mr.load_config(), log=print):
+    import osutil
+    for m in build(osutil.load_cfg(), log=print):
         print(m)
         print("-" * 40)

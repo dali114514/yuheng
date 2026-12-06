@@ -35,8 +35,8 @@ OUT_START = "2024-01-01"
 
 
 def _db(name):
-    import sqlite3
-    return sqlite3.connect(Path(DATA / name).resolve().as_uri() + "?mode=ro", uri=True)
+    import osutil
+    return osutil.db_ro(DATA / name)
 
 
 def load(code):

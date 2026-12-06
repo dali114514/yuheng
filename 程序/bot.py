@@ -28,7 +28,8 @@ BASE = HERE.parent
 REPORT_DIR = BASE / "报告"
 PY = sys.executable
 sys.path.insert(0, str(HERE))
-import macro_report as mr          # noqa: E402
+import osutil                      # noqa: E402
+import version                     # noqa: E402
 
 BOT_LOG = REPORT_DIR / "机器人日志.txt"
 
@@ -87,13 +88,8 @@ def job_mark(name, day):
         log(f"记录定时任务状态失败：{e!r}")
 
 
-def _ver():
-    import version
-    return version.get()
-
-
 def settings():
-    cfg = mr.load_config()
+    cfg = osutil.load_cfg()
     s = dict(cfg.get("Discord机器人") or {})
     return cfg, s
 
@@ -107,9 +103,10 @@ def match(text):
 
 
 def opend_running():
-    import osutil
-    pat = re.compile(r"moomoo_OpenD|OpenD\.app|FutuOpenD|OpenD(\.exe)?$", re.I)
-    return any(pat.search(" ".join(cl)) for _, cl in osutil.list_procs())
+    m = osutil.load_cfg().get("moomoo") or {}
+    host = m.get("OpenD地址") or m.get("host") or "127.0.0.1"
+    port = int(m.get("OpenD端口") or m.get("port") or 11111)
+    return osutil.port_open(host, port, timeout=1.0)
 
 
 def latest_report():
@@ -146,7 +143,7 @@ def wrong_channel(msg, s, cmd):
 def help_text(s):
     r = route(s)
     ch = lambda k: f"<#{r[k][0]}>" if r.get(k) else "任意频道"
-    return (f"**玉衡5.0 机器人 · v{_ver()}** 常用命令（直接发文字）：\n"
+    return (f"**玉衡5.0 机器人 · v{version.get()}** 常用命令（直接发文字）：\n"
             "· `简报`：一键生成今天的盘前报告（新闻、夜盘、Grok、Reddit、全部自选股、Kill Zone 数据），精简版回到这里（几分钟）\n"
             "· `盘感 NVDA`：这只股票现在的盘感判断——历史相似情形的概率 + 追 / 等 / 观察 / 不做（盘中用，几秒）\n"
             "· `复盘`：收盘复盘　· `周报`：本周总结　· `状态`：看连接情况\n"
@@ -205,7 +202,7 @@ async def do_report(msg, discord):
         if sh.get("启用") and "✓ 已发布" in text:
             key = re.search(r"(\d{4}-\d{2}-\d{2}_\d{4})", after.stem)
             link = f"\n网页版：https://{sh.get('网站项目名')}.pages.dev/r/{key.group(1)}.html" if key else ""
-        body = f"**玉衡5.0 v{_ver()}｜{dt.datetime.now():%m-%d %H:%M} 报告**\n" + "\n".join(lines[:8]) + link
+        body = f"**玉衡5.0 v{version.get()}｜{dt.datetime.now():%m-%d %H:%M} 报告**\n" + "\n".join(lines[:8]) + link
         body += "\n_仅供参考，不构成投资建议。_"
         await msg.reply(body[:1900], file=discord.File(str(after)))
         log(f"已发送报告 {after.name} 给 {msg.author}")
@@ -659,20 +656,12 @@ def _chunks(text, n=1900):
     return out
 
 
-def _plan_day():
-    """计划写给哪一天：美东 16:00 前 = 今天，之后 / 周末 = 下一个交易日。"""
-    n = dt.datetime.now(ET)
-    d = n.date() + dt.timedelta(days=1 if n.hour >= 16 else 0)
-    while d.weekday() >= 5:
-        d += dt.timedelta(days=1)
-    return d
-
-
 async def do_plan(msg):
     import journal
+    import today
     text = re.sub(r"<@!?\d+>", "", msg.content or "").strip()
     text = re.sub(r"^计划[:：\s]*", "", text)
-    day = _plan_day()
+    day = today.session_day()
     if not text:
         p = await asyncio.to_thread(journal.get_plan, day)
         await msg.reply(f"{day} 的计划：{p['text']}" if p else
@@ -924,7 +913,7 @@ def main():
             await msg.reply("❌ 出错了，请让管理员看一下电脑上的「报告/机器人日志.txt」。")
 
     print("=" * 50)
-    print(f"  玉衡5.0 v{_ver()} · Discord 机器人（运行中）")
+    print(f"  玉衡5.0 v{version.get()} · Discord 机器人（运行中）")
     print("  关掉这个窗口或按 Control+C 即停止")
     print("=" * 50)
     try:

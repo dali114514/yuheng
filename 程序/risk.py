@@ -20,11 +20,8 @@ _CACHE = {"t": 0.0, "v": None}
 
 
 def _num(x):
-    try:
-        v = float(x)
-        return v if v == v else 0.0
-    except Exception:
-        return 0.0
+    import osutil
+    return osutil.num(x)
 
 
 def compute(positions, deals, prev_close):

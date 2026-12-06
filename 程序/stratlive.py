@@ -24,8 +24,7 @@ import intraday as I  # noqa: E402
 DEFAULT = {"模式": "提醒", "入场提醒有效_分钟": 2,
            "说明": "策略提醒（stratwatch.py）：按纪律设置里每只股票选定的策略，盘中弹窗提醒入场和出场。模式：提醒 / 影子（只记录、不弹窗）/ 关。"}
 DEFAULT_POS = {"方案": "risk100", "熔断": {"连亏停手": 2, "回吐停手_美元": 200}}
-SCHEME_NAMES = {"one": "只做 1 张", "risk100": "每笔风险 $100", "risk200": "每笔风险 $200", "risk300": "每笔风险 $300",
-                "pyramid": "金字塔加仓", "scale": "分批出场", "roll": "广撒网滚仓"}
+from osutil import SCHEME_NAMES  # noqa: E402
 DIRW = {1: "做多（买 CALL）", -1: "做空（买 PUT）"}
 _ROWS = {}
 

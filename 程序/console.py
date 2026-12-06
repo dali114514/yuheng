@@ -13,7 +13,6 @@ import datetime as dt
 import json
 import os
 import signal
-import socket
 import subprocess
 import sys
 import threading
@@ -40,21 +39,14 @@ except Exception:
     pass
 
 
-def et_now():
-    return dt.datetime.now(ET) if ET else dt.datetime.utcnow() - dt.timedelta(hours=5)
+et_now = osutil.et_now
+load_cfg = osutil.load_cfg
 
 
 def log(text):
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
     with (REPORT_DIR / "控制台日志.txt").open("a", encoding="utf-8") as f:
         f.write(f"[{dt.datetime.now():%Y-%m-%d %H:%M:%S}] {text}\n")
-
-
-def load_cfg():
-    try:
-        return json.loads(CONFIG.read_text(encoding="utf-8"))
-    except Exception:
-        return {}
 
 
 # ================================================================ 进程管理
@@ -215,11 +207,7 @@ def c2_status():
 
 
 def _port(host, port):
-    try:
-        with socket.create_connection((host, int(port)), timeout=1):
-            return True
-    except Exception:
-        return False
+    return osutil.port_open(host, port, timeout=1)
 
 
 def _tail(path, n=400):
@@ -500,7 +488,7 @@ def run_job(name, fn):
 
 
 # ================================================================ 工具（原来的 .command 和 Discord 命令）
-_PRE = "import sys; sys.path.insert(0, '程序'); import macro_report as mr; cfg = mr.load_config(); "
+_PRE = "import sys; sys.path.insert(0, '程序'); import osutil; cfg = osutil.load_cfg(); "
 # key: (分组, 按钮名, 参数, 说明, 是否动 K 线库)。参数是 ("脚本.py", 参数…) 或 ("-c", 代码)
 TOOLS = {
     "pack":     ("盘前", "生成盘前报告", ("today.py", "--full"),

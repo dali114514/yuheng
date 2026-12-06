@@ -23,6 +23,7 @@ HERE = Path(__file__).resolve().parent
 BASE = HERE.parent
 sys.path.insert(0, str(HERE))
 import c2      # noqa: E402
+import osutil  # noqa: E402
 import store   # noqa: E402
 
 DATA = HERE / "data"
@@ -34,12 +35,8 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS c2_live (
     date TEXT, code TEXT, ts TEXT, phase TEXT, dir TEXT, entry REAL, stop REAL, target REAL, reasons TEXT,
     ai_stance TEXT, ai_reason TEXT, r_result REAL, hit TEXT, PRIMARY KEY (date, code, phase))"""
 
-
-def cfg_all():
-    try:
-        return json.loads((BASE / "设置.json").read_text(encoding="utf-8"))
-    except Exception:
-        return {}
+cfg_all = osutil.load_cfg
+et_now = osutil.et_now
 
 
 def wset(cfg):
@@ -62,11 +59,6 @@ def watchlist(cfg):
     if "QQQ" not in lst:
         lst.append("QQQ")                       # QQQ 一直算，用来看大盘方向
     return lst
-
-
-def et_now():
-    from zoneinfo import ZoneInfo
-    return dt.datetime.now(ZoneInfo("America/New_York"))
 
 
 def log(t):
@@ -202,9 +194,8 @@ def vwap_touch(b, atr_d, side, st):
     st：这只股票的状态 {away: 是否已经离开过}。碰到了返回 VWAP 价，否则 None。前 5 根不算。"""
     if b is None or len(b) < 6 or not atr_d:
         return None
-    import numpy as np
     h, l, c, v = (b[x].values.astype(float) for x in ("high", "low", "close", "volume"))
-    vw = np.cumsum((h + l + c) / 3 * v) / np.maximum(np.cumsum(v), 1e-9)
+    vw = c2.vwap(h, l, c, v)
     i = len(c) - 1
     if side * (c[i] - vw[i]) >= AWAY_ATR * atr_d:
         st["away"] = True
@@ -415,12 +406,8 @@ def refresh_backtest(cfg):
 
 
 def _hist_has_today(day):
-    try:
-        done_f = DATA / ".history_done.json"
-        if done_f.exists() and json.loads(done_f.read_text(encoding="utf-8")).get("day") == str(day):
-            return True
-    except Exception:
-        pass
+    if osutil.load_json(DATA / ".history_done.json").get("day") == str(day):
+        return True
     p = DATA / "history.db"
     if not p.exists():
         return False
@@ -431,8 +418,7 @@ def _hist_has_today(day):
             return False
     except OSError:
         return False
-    import sqlite3
-    con = sqlite3.connect(p.resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
+    con = osutil.db_ro(p, timeout=10)
     try:
         return con.execute("SELECT 1 FROM bars_1m WHERE code='QQQ' AND ts >= ? LIMIT 1",
                            (f"{day} 12:55:00",)).fetchone() is not None

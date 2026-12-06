@@ -67,8 +67,8 @@ def settings(cfg=None):
 
 
 def _hm(x):
-    h, m = str(x).split(":")
-    return int(h) * 60 + int(m)
+    import osutil
+    return osutil.hm_to_min(x)
 
 
 def in_window(s, now=None):

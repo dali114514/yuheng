@@ -210,11 +210,11 @@ def run_code(args):
 
 
 def run(tfs=(15, 5), codes=None):
-    import sqlite3
     dbp = LONG if LONG.exists() else history.DB_PATH
     if not dbp.exists():
         return []
-    con = sqlite3.connect(dbp.resolve().as_uri() + "?mode=ro", uri=True)
+    import osutil
+    con = osutil.db_ro(dbp)
     try:
         cl = [r[0] for r in con.execute("SELECT DISTINCT code FROM bars_1m")]
     finally:

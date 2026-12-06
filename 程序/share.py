@@ -45,14 +45,6 @@ DEFAULT = {
 
 
 
-def _ver():
-    """当前版本号（项目根目录 VERSION）。"""
-    try:
-        import version
-        return version.get()
-    except Exception:
-        return "?"
-
 def settings(cfg):
     s = dict(DEFAULT)
     s.update(cfg.get("网站分享") or {})
@@ -175,13 +167,14 @@ pre{white-space:pre-wrap;font:13.5px/1.6 ui-monospace,Menlo,monospace;margin:0}
 
 
 def page(title, body, prefix=""):
+    import version
     return f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
 <title>{html.escape(title)}</title><style>{CSS}</style></head>
 <body><div class="wrap">
-<nav><b>玉衡5.0 · v{_ver()}</b><a href="{prefix}index.html">最新报告</a><a href="{prefix}history.html">历史报告</a></nav>
+<nav><b>玉衡5.0 · v{version.get()}</b><a href="{prefix}index.html">最新报告</a><a href="{prefix}history.html">历史报告</a></nav>
 {body}
 <p class="mut">报告按固定规则生成，仅用于辅助复盘，不构成投资建议。</p>
 </div></body></html>"""
@@ -278,13 +271,8 @@ def deploy(s, log=print):
 
 # ================================================================ 群推送
 def _ssl_ctx():
-    """python.org 版 Python 默认不带根证书，用 certifi 的证书库（yfinance 依赖里已有）。"""
-    import ssl
-    try:
-        import certifi
-        return ssl.create_default_context(cafile=certifi.where())
-    except Exception:
-        return ssl.create_default_context()
+    import osutil
+    return osutil.ssl_ctx()
 
 
 def push(s, title, text, link=None, hook_key="Webhook地址"):
@@ -363,7 +351,8 @@ def after_report(cfg, docx_path, A=None, top_lines=None, log=print):
             lines.append(f"[{lvl}] {txt}")
         lines += list(top_lines or [])
         try:
-            if push(s, f"玉衡5.0 v{_ver()}｜新报告 {dt.datetime.now():%m-%d %H:%M}", "\n".join(lines), link or site_url(s),
+            import version
+            if push(s, f"玉衡5.0 v{version.get()}｜新报告 {dt.datetime.now():%m-%d %H:%M}", "\n".join(lines), link or site_url(s),
                     hook_key="报告Webhook地址"):
                 log("  ✓ 已推送到工作群")
         except Exception as e:
@@ -373,8 +362,8 @@ def after_report(cfg, docx_path, A=None, top_lines=None, log=print):
 
 def test():
     sys.path.insert(0, str(HERE))
-    import macro_report as mr
-    cfg = mr.load_config()
+    import osutil
+    cfg = osutil.load_cfg()
     s = settings(cfg)
     print("=" * 50)
     print("  测试网站分享和群推送")

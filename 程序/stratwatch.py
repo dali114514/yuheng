@@ -22,6 +22,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 BASE = HERE.parent
 sys.path.insert(0, str(HERE))
+import osutil        # noqa: E402
 import stratlive as S  # noqa: E402
 
 DATA = HERE / "data"
@@ -31,17 +32,8 @@ HOT = BASE / "数据" / "热数据"
 POPUP_KINDS = {"入场", "出场", "加仓", "走一半", "砍", "熔断", "不做"}
 FRESH_MIN = 3                      # 只弹最近 3 分钟内发生的（中途重启时，老的只记下、不补弹）
 
-
-def cfg_all():
-    try:
-        return json.loads((BASE / "设置.json").read_text(encoding="utf-8"))
-    except Exception:
-        return {}
-
-
-def et_now():
-    from zoneinfo import ZoneInfo
-    return dt.datetime.now(ZoneInfo("America/New_York"))
+cfg_all = osutil.load_cfg
+et_now = osutil.et_now
 
 
 def log(t):

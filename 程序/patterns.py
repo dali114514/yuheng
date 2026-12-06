@@ -78,8 +78,7 @@ def _sh(a, k):
     return np.r_[np.full(k, np.nan), a[:-k]] if len(a) > k else np.full(len(a), np.nan)
 
 
-def vwap(h, l, c, v):
-    return np.cumsum((h + l + c) / 3 * v) / np.maximum(np.cumsum(v), 1e-9)
+from c2 import vwap  # noqa: E402
 
 
 def to5(b):

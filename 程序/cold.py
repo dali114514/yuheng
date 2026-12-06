@@ -18,7 +18,6 @@ import csv
 import datetime as dt
 import json
 import os
-import sqlite3
 import sys
 from pathlib import Path
 
@@ -33,8 +32,8 @@ HEAD = ["time_et", "open", "high", "low", "close", "volume", "session"]
 
 
 def _con():
-    con = sqlite3.connect(Path(DB).resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
-    return con
+    import osutil
+    return osutil.db_ro(DB, timeout=30)
 
 
 def codes_all(con):

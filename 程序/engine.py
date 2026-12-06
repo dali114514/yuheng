@@ -28,7 +28,6 @@ import datetime as dt
 import json
 import math
 import pickle
-import sqlite3
 import sys
 from pathlib import Path
 
@@ -183,7 +182,8 @@ def day_rows(code, day, b, A, pc, s, zs):
 
 # ================================================================ 缓存
 def _con():
-    return sqlite3.connect(Path(DB).resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
+    import osutil
+    return osutil.db_ro(DB, timeout=30)
 
 
 def db_last_day():
@@ -380,8 +380,8 @@ def lean(st, s):
 
 # ================================================================ 今天的数据
 def _hm(x):
-    h, m = str(x).split(":")
-    return int(h) * 60 + int(m)
+    import osutil
+    return osutil.hm_to_min(x)
 
 
 def _ref_for(code, day):

@@ -11,7 +11,6 @@
   关键位（自己画的线）/ 个股参数（板块ETF、放量倍数、RSI 阈值…）/ 公司档案
 """
 import datetime as dt
-import socket
 from pathlib import Path
 
 import numpy as np
@@ -125,11 +124,8 @@ def load_settings(log):
 
 # ================================================================ moomoo OpenAPI
 def _port_open(host, port, timeout=1.5):
-    try:
-        with socket.create_connection((host, int(port)), timeout=timeout):
-            return True
-    except Exception:
-        return False
+    import osutil
+    return osutil.port_open(host, port, timeout=timeout)
 
 
 class Moomoo:

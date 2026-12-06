@@ -26,8 +26,9 @@ HERE = Path(__file__).resolve().parent
 BASE = HERE.parent
 sys.path.insert(0, str(HERE))
 import c2        # noqa: E402
-import patterns  # noqa: E402
 import ladder    # noqa: E402
+import osutil    # noqa: E402
+import patterns  # noqa: E402
 
 PORT = 8767
 VERSION = int(Path(__file__).stat().st_mtime)
@@ -51,15 +52,8 @@ CHEAT = {
 }
 
 
-def cfg_all():
-    try:
-        return json.loads((BASE / "设置.json").read_text(encoding="utf-8"))
-    except Exception:
-        return {}
-
-
-def et_now():
-    return dt.datetime.now(ET)
+cfg_all = osutil.load_cfg
+et_now = osutil.et_now
 
 
 def market_open(n=None):
@@ -155,11 +149,10 @@ def _hist_day(code, day):
 
 
 def last_hist_day():
-    import sqlite3
     p = HERE / "data" / "history.db"
     if not p.exists():
         return None
-    con = sqlite3.connect(p.resolve().as_uri() + "?mode=ro", uri=True)
+    con = osutil.db_ro(p)
     try:
         r = con.execute("SELECT substr(ts,1,10) d FROM bars_1m WHERE code='QQQ' AND (ts LIKE '% 15:59:00' OR ts LIKE '% 12:59:00') ORDER BY ts DESC LIMIT 1").fetchone()
     finally:

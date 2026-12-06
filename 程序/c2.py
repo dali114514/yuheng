@@ -43,8 +43,12 @@ def settings(cfg=None):
 
 
 def _hm(x):
-    h, m = str(x).split(":")
-    return int(h) * 60 + int(m)
+    import osutil
+    return osutil.hm_to_min(x)
+
+
+def vwap(h, l, c, v):
+    return np.cumsum((h + l + c) / 3 * v) / np.maximum(np.cumsum(v), 1e-9)
 
 
 def scan(bars, atr_d, cfg=None, s=None, prev_close=None):

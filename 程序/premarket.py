@@ -23,7 +23,8 @@ _CACHE = {"t": 0.0, "v": None}
 
 
 def _gap_class(g):
-    return "big_down" if g <= -0.75 else "down" if g <= -0.25 else "big_up" if g >= 0.75 else "up" if g >= 0.25 else "flat"
+    import intraday
+    return intraday.gap_class(g)
 
 
 def _load(name):

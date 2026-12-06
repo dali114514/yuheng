@@ -19,7 +19,6 @@
 import datetime as dt
 import json
 import re
-import sqlite3
 import sys
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -60,7 +59,8 @@ def settings(cfg=None):
 
 
 def et_now():
-    return dt.datetime.now(ET)
+    import osutil
+    return osutil.et_now()
 
 
 def folder(day, make=True):
@@ -327,7 +327,8 @@ def trades():
     import pandas as pd
     if not TRADING_DB.exists():
         return pd.DataFrame()
-    con = sqlite3.connect(TRADING_DB.resolve().as_uri() + "?mode=ro", uri=True)
+    import osutil
+    con = osutil.db_ro(TRADING_DB)
     try:
         return pd.read_sql_query("SELECT trade_id, date, underlying, direction, open_ts, qty, pnl, tag FROM trades WHERE close_ts IS NOT NULL AND pnl IS NOT NULL", con)
     except Exception:

@@ -137,7 +137,7 @@ def run_symbol(code, qqq_reg):
         tmin = g.index.hour.values * 60 + g.index.minute.values
         atr, iv = float(row["atr_prev"]), float(row["iv"])
         gap = (o[0] - row["pc"]) / atr
-        gcls = "big_down" if gap <= -0.75 else "down" if gap <= -0.25 else "big_up" if gap >= 0.75 else "up" if gap >= 0.25 else "flat"
+        gcls = I.gap_class(gap)
         ds = str(day)
         period = "is" if ds < I.SPLIT else "oos"
         panic = 1 if qqq_reg.get(ds) == "panic" else 0
