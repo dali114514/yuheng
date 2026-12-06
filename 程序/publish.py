@@ -172,9 +172,8 @@ def build_tree(first):
     (WORK / "设置.example.json").write_text(example_settings(), encoding="utf-8")
     (WORK / "README.md").write_text((HERE / "publish_readme.md").read_text(encoding="utf-8").replace("{{VERSION}}", version()),
                                     encoding="utf-8")
-    (WORK / ".gitattributes").write_text("*.bat text eol=crlf\n", encoding="utf-8")       # git 里也保持 CRLF
-    (WORK / ".gitignore").write_text("设置.json\n程序/data/\n程序/.venv/\n__pycache__/\n*.pyc\n"
-                                     "网站/\nhost_setup/\n.备份_改动前/\n*.app/\n.DS_Store\n", encoding="utf-8")
+    for name in (".gitignore", ".gitattributes"):   # 和工作区同一份（.gitattributes 让 .bat 在 git 里也保持 CRLF）
+        shutil.copy(ROOT / name, WORK / name)
 
 
 def scan():
