@@ -342,28 +342,38 @@ async def do_grok(msg):
         await _grok_publish(lambda m: msg.channel.send(m))
 
 
+def _due(job, hhmm, now, sent_on, window=600, weekday_ok=True):
+    """固定时间定时任务检查：工作日、时间窗、今天是否已跑。该跑时返回 due datetime，否则 None。"""
+    if not weekday_ok or sent_on == now.date() or job_done(job, now.date()):
+        return None
+    hh, mm = [int(x) for x in str(hhmm).split(":")]
+    due = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    dt_sec = (now - due).total_seconds()
+    if dt_sec < 0 or (window is not None and dt_sec >= window):
+        return None
+    return due
+
+
 async def auto_grok_loop(client):
     """每个美股交易日美东「报告时间」跑一次。"""
-    sent = set()
+    sent_on = None
     while True:
         try:
             cfg, s = settings()
             g = cfg.get("Grok盘前") or {}
             if g.get("启用") and g.get("API密钥"):
                 now = dt.datetime.now(ET)
-                hh, mm = [int(x) for x in str(g.get("报告时间_美东") or "09:00").split(":")]
-                due = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
-                try:
-                    import grokscan
-                    gday = (grokscan.load_cache().get("latest") or {}).get("day")
-                except Exception:
-                    gday = None
-                if (now.weekday() < 5 and 0 <= (now - due).total_seconds() < 900 and now.date() not in sent
-                        and not job_done("grok", now.date()) and gday != str(now.date())):
-                    sent.add(now.date())
-                    job_mark("grok", now.date())
-                    async with GROK_LOCK:
-                        await _grok_publish()
+                if _due("grok", g.get("报告时间_美东") or "09:00", now, sent_on, window=900, weekday_ok=now.weekday() < 5):
+                    try:
+                        import grokscan
+                        gday = (grokscan.load_cache().get("latest") or {}).get("day")
+                    except Exception:
+                        gday = None
+                    if gday != str(now.date()):
+                        sent_on = now.date()
+                        job_mark("grok", now.date())
+                        async with GROK_LOCK:
+                            await _grok_publish()
         except Exception as e:
             log(f"自动 Grok 雷达出错：{e!r}")
         await asyncio.sleep(30)
@@ -396,13 +406,9 @@ async def auto_night_loop(client):
             _, s = settings()
             a = s.get("自动夜盘复盘") or {}
             if a.get("启用"):
-                tz = ZoneInfo(a.get("时区") or "America/New_York")
-                hh, mm = [int(x) for x in str(a.get("时间") or "04:10").split(":")]
-                now = dt.datetime.now(tz)
-                due = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
-                et_day = now.astimezone(ZoneInfo("America/New_York")).weekday()
-                if (now >= due and (now - due).total_seconds() < 600 and sent_on != now.date() and et_day < 5
-                        and not job_done("night", now.date())):
+                now = dt.datetime.now(ZoneInfo(a.get("时区") or "America/New_York"))
+                if _due("night", a.get("时间") or "04:10", now, sent_on, window=600,
+                        weekday_ok=now.astimezone(ET).weekday() < 5):
                     sent_on = now.date()
                     job_mark("night", now.date())
                     async with NIGHT_LOCK:
@@ -529,10 +535,9 @@ async def auto_pack_loop(client):
             cfg, s = settings()
             a = s.get("今日简报") or {"启用": True, "时间": "08:45"}
             now = dt.datetime.now(ET)
-            hh, mm_ = [int(x) for x in str(a.get("时间") or "08:45").split(":")]
-            due = now.replace(hour=hh, minute=mm_, second=0, microsecond=0)
-            if (a.get("启用", True) and now.weekday() < 5 and now >= due and now.hour < 16 and done != now.date()
-                    and not job_done("pack", now.date())):
+            due = _due("pack", a.get("时间") or "08:45", now, done, window=None,
+                       weekday_ok=a.get("启用", True) and now.weekday() < 5 and now.hour < 16)
+            if due:
                 g = (cfg.get("Grok盘前") or {})
                 try:
                     import grokscan
@@ -616,11 +621,8 @@ async def auto_weekly_loop(client):
             _, s = settings()
             a = s.get("自动周报") or {"启用": True, "时间": "17:00"}
             if a.get("启用", True):
-                hh, mm_ = [int(x) for x in str(a.get("时间") or "17:00").split(":")]
                 now = dt.datetime.now(ET)
-                due = now.replace(hour=hh, minute=mm_, second=0, microsecond=0)
-                if (now.weekday() == 4 and now >= due and (now - due).total_seconds() < 3600 and sent_on != now.date()
-                        and not job_done("weekly", now.date())):
+                if _due("weekly", a.get("时间") or "17:00", now, sent_on, window=3600, weekday_ok=now.weekday() == 4):
                     sent_on = now.date()
                     job_mark("weekly", now.date())
                     target = channel_for(s, "报告")
@@ -739,11 +741,10 @@ async def auto_close_loop(client):
             _, s = settings()
             a = s.get("自动收盘复盘") or {"启用": True, "时间": "16:20"}
             if a.get("启用", True):
-                hh, mm_ = [int(x) for x in str(a.get("时间") or "16:20").split(":")]
                 now = dt.datetime.now(ET)
-                due = now.replace(hour=hh, minute=mm_, second=0, microsecond=0)
-                if (now.weekday() < 5 and now >= due and (now - due).total_seconds() < 3 * 3600 and sent_on != now.date()
-                        and not job_done("close", now.date()) and time.time() >= next_try):
+                due = _due("close", a.get("时间") or "16:20", now, sent_on, window=3 * 3600,
+                           weekday_ok=now.weekday() < 5 and time.time() >= next_try)
+                if due:
                     sent_on = now.date()
                     job_mark("close", now.date())
                     ok = False
@@ -790,13 +791,10 @@ async def auto_brief_loop(client):
             _, s = settings()
             a = s.get("自动快讯") or {}
             if a.get("启用"):
-                tz = ZoneInfo(a.get("时区") or "Australia/Sydney")
-                hh, mm = [int(x) for x in str(a.get("时间") or "01:00").split(":")]
-                now = dt.datetime.now(tz)
-                due = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
-                us_day = now.astimezone(ZoneInfo("America/New_York")).weekday() < 5
-                if (now >= due and (now - due).total_seconds() < 600 and sent_on != now.date()
-                        and (us_day or not a.get("只在美股交易日", True)) and not job_done("brief", now.date())):
+                now = dt.datetime.now(ZoneInfo(a.get("时区") or "Australia/Sydney"))
+                us_day = now.astimezone(ET).weekday() < 5
+                if _due("brief", a.get("时间") or "01:00", now, sent_on, window=600,
+                        weekday_ok=us_day or not a.get("只在美股交易日", True)):
                     sent_on = now.date()
                     job_mark("brief", now.date())
                     target = channel_for(s, "快讯") or next(

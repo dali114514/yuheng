@@ -714,7 +714,7 @@ class H(BaseHTTPRequestHandler):
             if self.path in ("/", "/index.html"):
                 import version
                 self._send(200, version.page(HERE / "console.html"), "text/html; charset=utf-8")
-            elif self.path in ("/cyber.js", "/yuheng.css"):
+            elif self.path in ("/cyber.js", "/yuheng.css", "/report.css"):
                 self._send(200, (HERE / self.path[1:]).read_bytes(),
                            "text/css; charset=utf-8" if self.path.endswith(".css") else "application/javascript; charset=utf-8")
             elif self.path.startswith("/brand/"):       # 玉衡标志素材（只认 brand 目录下的文件名）
