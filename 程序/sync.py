@@ -46,12 +46,6 @@ def _host(s):
     return hosts.pick(s.get("主机地址"), s.get("外网地址"), int(s["端口"]))
 
 
-def route(cfg):
-    import hosts
-    s = settings(cfg)
-    return hosts.route(s.get("主机地址"), s.get("外网地址"), int(s["端口"]))
-
-
 def _base(s):
     return f"http://{_host(s)[0]}:{int(s['端口'])}"
 

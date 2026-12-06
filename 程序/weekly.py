@@ -10,7 +10,6 @@
 Discord 发「周报」随时看本周（周末看刚结束的一周）。
 """
 import datetime as dt
-import json
 
 import store
 from pathlib import Path
@@ -21,8 +20,8 @@ REPORTS = HERE.parent / "报告"
 
 def week_range(today=None):
     """本周一到周五（周末运行 = 刚结束的那周）。"""
-    import regime
-    d = today or regime.et_now().date()
+    from zoneinfo import ZoneInfo
+    d = today or dt.datetime.now(ZoneInfo("America/New_York")).date()
     mon = d - dt.timedelta(days=d.weekday())
     return mon, mon + dt.timedelta(days=4)
 
@@ -48,7 +47,7 @@ def build(today=None, path=None, ai=True, cfg=None):
     a, b = str(mon), str(fri)
     con = store.connect(path)
     try:
-        for mod in ("journal", "risk", "guard", "engine"):
+        for mod in ("journal", "guard", "engine"):
             try:
                 m = __import__(mod)
                 for s in (getattr(m, "SCHEMA", None) if isinstance(getattr(m, "SCHEMA", None), str) else None,):

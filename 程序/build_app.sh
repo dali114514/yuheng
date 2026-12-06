@@ -4,7 +4,7 @@
 set -e
 cd "$(dirname "$0")/.."
 APP="玉衡5.0.app"
-rm -rf "$APP" "玉衡5.0.app"  # 顺手删掉旧名字的 App
+rm -rf "$APP"
 osacompile -o "$APP" "程序/app_launcher.applescript"
 cp "程序/app_start.sh" "$APP/Contents/Resources/start.sh"
 chmod +x "$APP/Contents/Resources/start.sh"
@@ -13,7 +13,6 @@ P="$APP/Contents/Info.plist"
 plutil -replace CFBundleIdentifier -string "local.zhuanqian.app" "$P"
 plutil -replace CFBundleName -string "玉衡5.0" "$P"
 plutil -replace CFBundleDisplayName -string "玉衡5.0" "$P" 2>/dev/null || plutil -insert CFBundleDisplayName -string "玉衡5.0" "$P"
-plutil -replace NSMicrophoneUsageDescription -string "语音问答：拍两下 Mac 后听你的问题" "$P"
 V="$(cat VERSION 2>/dev/null || echo 5.0.0)"
 plutil -replace CFBundleShortVersionString -string "$V" "$P" 2>/dev/null || plutil -insert CFBundleShortVersionString -string "$V" "$P"
 plutil -replace CFBundleVersion -string "$V" "$P" 2>/dev/null || plutil -insert CFBundleVersion -string "$V" "$P"

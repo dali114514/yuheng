@@ -682,24 +682,6 @@ def evaluate_day(day, bars_of, atr_of):
     return len(upd)
 
 
-def weekly_md(days=7):
-    """最近一周盘中提醒的效果，按级别分（周报用）。"""
-    import store
-    con = store.connect()
-    try:
-        con.execute(SCHEMA)
-        since = (dt.date.today() - dt.timedelta(days=days)).isoformat()
-        df = pd.read_sql_query("SELECT * FROM pattern_live WHERE date >= ? AND f15 IS NOT NULL", con, params=[since])
-    finally:
-        con.close()
-    if not len(df):
-        return "形态监测：这周还没有可评估的记录。"
-    L = ["形态监测（往形态方向 15 分钟后走了多少倍 ATR；样本少时只看个大概）："]
-    for g, x in df.groupby("grade"):
-        L.append(f"- {g} 级 {len(x)} 次：往方向 {(x.f15 > 0).mean() * 100:.0f}%，平均 {x.f15.mean():+.3f} ATR")
-    return "\n".join(L)
-
-
 if __name__ == "__main__":
     import sys
     sys.path.insert(0, str(HERE))

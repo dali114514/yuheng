@@ -18,9 +18,7 @@
 import datetime as dt
 import json
 import re
-import os
 import signal
-import subprocess
 import sys
 import time
 import traceback
@@ -35,7 +33,6 @@ import today   # noqa: E402
 ET = ZoneInfo("America/New_York")
 HOT = BASE / "数据" / "热数据"
 STATUS = HERE / "data" / ".guard_status.json"
-PID_FILE = HERE / ".guard.pid"
 LOG = BASE / "报告" / "纪律日志.txt"
 SCHEMA = """CREATE TABLE IF NOT EXISTS discipline_events (
     date TEXT, ts TEXT, kind TEXT, code TEXT, detail TEXT, PRIMARY KEY (date, kind, code, detail))"""
@@ -270,8 +267,7 @@ def write_status(st, events):
 
 
 def main():
-    PID_FILE.write_text(str(os.getpid()))
-    signal.signal(signal.SIGTERM, lambda *_: (PID_FILE.unlink(missing_ok=True), sys.exit(0)))
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     log("纪律程序启动")
     broker, events, cur_day = None, [], None
     while True:

@@ -14,7 +14,6 @@
 """
 import datetime as dt
 import json
-import re
 import sys
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -23,7 +22,6 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 ET = ZoneInfo("America/New_York")
 ROOT = HERE.parent / "数据" / "今日"
-INFO = HERE.parent / "数据" / "冷数据" / "信息面"
 
 TEMPLATE = {
     "日期": "",
@@ -116,20 +114,7 @@ def plan_text(p):
             f"{lim.get('最晚开仓')} 后不开新仓。{p.get('一句话', '')}")
 
 
-def sync_old_plan(p, day=None):
-    """锁定后同步到原来的「盘前计划」（Discord「计划」、复盘对照都用它）。"""
-    try:
-        import journal
-        journal.save_plan(day or session_day(), plan_text(p))
-    except Exception:
-        pass
-
-
 # ================================================================ 盘前资料（程序整理，给 Claude 和你看）
-def _pct(x):
-    return "—" if x is None else f"{x:+.2f}%"
-
-
 def premarket_quotes(cfg):
     import stocks
     import news

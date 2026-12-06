@@ -9,8 +9,6 @@ import asyncio
 import datetime as dt
 import os
 import re
-import signal
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -53,7 +51,6 @@ CMDS = {
     "status": ("状态",),
     "help": ("帮助", "help", "命令"),
 }
-HELP = None                                  # 帮助文字见 help_text()
 
 
 def log(text):

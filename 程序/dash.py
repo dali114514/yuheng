@@ -261,7 +261,6 @@ def analyze(code, b, day, qb, plan, items, recent=15):
         lines.append(f"今天的计划：{it.get('方向')}，入场「{it.get('入场') or ''}」，认错价 {it.get('认错价')}")
     elif plan:
         lines.append("不在今天的观察名单里：按纪律只看不做")
-    tmin = b.index[-1].hour * 60 + b.index[-1].minute
     lad = ladder.rows(b, a)
     summ = ""                                     # 由 detail() 填成结论卡的那句话
     return dict(c2_reason=(st.get("reasons") or [""])[0], ladder=lad, summary=summ, events=events, lines=lines, box=box, c2=dict(phase=st["phase"], dir=st.get("dir"), entry=st.get("entry"),
@@ -978,7 +977,7 @@ class H(BaseHTTPRequestHandler):
             if u.path in ("/", "/index.html"):
                 import version
                 self._send(200, version.page(HERE / "dash.html"), "text/html; charset=utf-8")
-            elif u.path in ("/cyber.css", "/cyber.js", "/yuheng.css"):
+            elif u.path in ("/cyber.js", "/yuheng.css"):
                 self._send(200, (HERE / u.path[1:]).read_bytes(),
                            "text/css; charset=utf-8" if u.path.endswith(".css") else "application/javascript; charset=utf-8")
             elif u.path.startswith("/brand/"):          # 玉衡标志素材（只认 brand 目录下的文件名）

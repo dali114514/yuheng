@@ -271,7 +271,6 @@ def add_card(day, code, manual, auto):
 
 def auto_items(code, day, bars, qqq, plan, items, atr, pc):
     """打分卡里程序自动填的客观项（按点「记一张」那一刻能看到的K线）。"""
-    import numpy as np
     a = {}
     tags = load_tags(day)
     t = ((tags or {}).get("个股") or {}).get(code)

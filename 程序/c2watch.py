@@ -13,10 +13,8 @@
 """
 import datetime as dt
 import json
-import os
 import signal
 import sys
-import threading
 import time
 import traceback
 from pathlib import Path
@@ -30,7 +28,6 @@ import store   # noqa: E402
 DATA = HERE / "data"
 STATUS = DATA / ".c2_status.json"
 BT_CACHE = DATA / ".c2_backtest.json"
-PID_FILE = HERE / ".c2watch.pid"
 DEFAULT = {"模式": "影子", "观察名单": [],
            "说明": "C1/C2/C3 打法盘中监测（1 分钟图，开盘到 11:00）。模式：关 / 影子（只记录，控制台显示）/ 提醒（入场时弹通知）。观察名单留空 = 大盘股名单。"}
 SCHEMA = """CREATE TABLE IF NOT EXISTS c2_live (
@@ -139,23 +136,6 @@ def record(day, code, st, ai=None):
                          (ai or {}).get("stance"), (ai or {}).get("reason")))
     finally:
         con.close()
-
-
-def set_ai(day, code, ai):
-    con = store.connect()
-    try:
-        with con:
-            con.execute("UPDATE c2_live SET ai_stance = ?, ai_reason = ? WHERE date = ? AND code = ? AND phase = '入场'",
-                        (ai.get("stance"), ai.get("reason"), str(day), code))
-    finally:
-        con.close()
-
-
-def backtest_note():
-    try:
-        return json.loads(BT_CACHE.read_text(encoding="utf-8")).get("text") or ""
-    except Exception:
-        return ""
 
 
 # ================================================================ 状态
@@ -463,12 +443,7 @@ def _hist_has_today(day):
 
 
 def main():
-    PID_FILE.write_text(str(os.getpid()))
-
-    def bye(*_):
-        PID_FILE.unlink(missing_ok=True)
-        sys.exit(0)
-    signal.signal(signal.SIGTERM, bye)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     log("C2 监测启动")
     done_eval, done_stats, last_hist_check = None, None, 0.0
     feed = None

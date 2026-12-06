@@ -13,8 +13,6 @@ C1 / C2 / C3 打法（1 分钟图）：规则判断，回测、盘中监测、�
   ④ 止损：C2 的极值外一点；目标：2R（同时给出 C1 极值）；11:00 还没入场就放弃
   只用当时已经收盘的K线，不会用到未来数据。参数在 设置.json →「C2打法」。
 """
-import datetime as dt
-
 import numpy as np
 import pandas as pd
 

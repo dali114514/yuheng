@@ -17,8 +17,6 @@ import json
 import time
 
 _CACHE = {"t": 0.0, "v": None}
-SCHEMA = """CREATE TABLE IF NOT EXISTS risk_events (
-    date TEXT, ts TEXT, kind TEXT, value REAL, limit_ REAL, note TEXT, PRIMARY KEY (date, kind))"""
 
 
 def _num(x):
@@ -146,22 +144,6 @@ def text(r, day=None):
         s += f"，单日上限 ${ml:,.0f}，" + (f"还剩 ${left:,.0f}" if left > 0 else "**已到上限**")
     s += f"；今天 {r['n_trades']} 笔" + (f" / 上限 {mt} 笔" if mt else "")
     return s
-
-
-def record(day, kind, value, limit_, note=""):
-    """记一次「到上限」事件（每天每种只记第一次），周报统计用。"""
-    try:
-        import store
-        con = store.connect()
-        try:
-            con.execute(SCHEMA)
-            with con:
-                con.execute("INSERT OR IGNORE INTO risk_events VALUES (?,?,?,?,?,?)",
-                            (str(day), dt.datetime.now().isoformat(timespec="seconds"), kind, value, limit_, note))
-        finally:
-            con.close()
-    except Exception:
-        pass
 
 
 if __name__ == "__main__":

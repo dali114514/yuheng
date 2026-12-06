@@ -38,9 +38,3 @@ def pick(lan, wan, port):
         res = (lan or wan, "连不上")          # 照常返回一个地址，让调用方报出具体错误
     _CACHE[key] = (time.time(), res[0], res[1])
     return res
-
-
-def route(lan, wan, port):
-    """只看缓存里上次走的哪条线路（不去连），给状态灯用。"""
-    hit = _CACHE.get((str(lan or "").strip(), str(wan or "").strip(), int(port)))
-    return hit[2] if hit else None

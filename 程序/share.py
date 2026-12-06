@@ -17,7 +17,6 @@ import re
 import shutil
 import subprocess
 import sys
-import threading
 import time
 import urllib.parse
 import urllib.request
@@ -40,7 +39,6 @@ DEFAULT = {
         "Webhook地址": "",
         "钉钉加签密钥": "",
         "推送报告摘要": True,
-        "推送盘中提醒": True,
         "说明": "类型填：企业微信 / 飞书 / 钉钉 / Slack / Discord 之一；不需要推送就留空。"
     },
 }
@@ -183,7 +181,7 @@ def page(title, body, prefix=""):
 <meta name="robots" content="noindex,nofollow">
 <title>{html.escape(title)}</title><style>{CSS}</style></head>
 <body><div class="wrap">
-<nav><b>玉衡5.0 · v{_ver()}</b><a href="{prefix}index.html">最新报告</a><a href="{prefix}history.html">历史报告</a><a href="{prefix}alerts.html">盘中提醒</a></nav>
+<nav><b>玉衡5.0 · v{_ver()}</b><a href="{prefix}index.html">最新报告</a><a href="{prefix}history.html">历史报告</a></nav>
 {body}
 <p class="mut">报告按固定规则生成，仅用于辅助复盘，不构成投资建议。</p>
 </div></body></html>"""
@@ -197,25 +195,6 @@ def _report_key(docx_path):
 def _label(key):
     d, t = key.split("_")
     return f"{d} {t[:2]}:{t[2:]}"
-
-
-def build_alerts_page():
-    logs = sorted(REPORT_DIR.glob("盘中监测_*.txt"), reverse=True)[:5]
-    blocks = []
-    for f in logs:
-        day = f.stem.replace("盘中监测_", "")
-        txt = f.read_text(encoding="utf-8", errors="ignore").strip()
-        # 只展示真实提醒（不展示开启/测试记录）
-        entries = re.split(r"\n(?=\[\d{2}:\d{2}:\d{2} 美东\])", txt)
-        keep = [e for e in entries if "新提醒" in e]
-        body = html.escape("\n\n".join(keep)) if keep else "当天没有提醒。"
-        blocks.append(f'<div class="card"><h3>{day}</h3><pre>{body}</pre></div>')
-    if not blocks:
-        blocks.append('<div class="card"><p>还没有盘中提醒记录。</p></div>')
-    (SITE / "alerts.html").write_text(page("盘中提醒 · 玉衡5.0",
-                                          '<div class="card"><h1>盘中提醒</h1><p class="mut">最近 5 个交易日，时间为美东时间。'
-                                          '这些是按规则筛出的候选，不是买卖建议。</p></div>' + "".join(blocks)),
-                                     encoding="utf-8")
 
 
 def build_site(docx_path, s):
@@ -244,7 +223,6 @@ def build_site(docx_path, s):
     (SITE / "history.html").write_text(page("历史报告 · 玉衡5.0",
                                             f'<div class="card"><h1>历史报告</h1><div class="list">{items}</div></div>'),
                                        encoding="utf-8")
-    build_alerts_page()
 
     # 清理不再被引用的图片
     used = set()
@@ -391,27 +369,6 @@ def after_report(cfg, docx_path, A=None, top_lines=None, log=print):
         except Exception as e:
             _err(str(e))
             log(f"  ✗ 群推送失败：{str(e)[:120]}")
-
-
-def after_alert(cfg, title, body):
-    """盘中出现新提醒时调用：推送到群 + 后台更新网站的「盘中提醒」页。不阻塞监测。"""
-    s = settings(cfg)
-    if not s.get("启用"):
-        return
-
-    def work():
-        if s["群推送"].get("推送盘中提醒"):
-            try:
-                push(s, f"玉衡5.0｜{title}", body + "\n\n按规则筛出的候选，不是买卖建议。", f"{site_url(s)}/alerts.html")
-            except Exception as e:
-                _err(str(e))
-        try:
-            if (SITE / "index.html").exists():
-                build_alerts_page()
-                deploy(s)
-        except Exception as e:
-            _err(str(e))
-    threading.Thread(target=work, daemon=True).start()
 
 
 def test():

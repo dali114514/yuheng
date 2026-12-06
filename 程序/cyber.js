@@ -1,27 +1,5 @@
-// 作战面板：今日盈亏（吉凶字，原来是像素图标）+ 纪律警报（大感叹号）+ 广撒网滚仓持仓状态。盯盘界面和控制台共用。只读。
+// 作战面板：今日盈亏（吉凶字）+ 纪律警报（大感叹号）+ 广撒网滚仓持仓状态。盯盘界面和控制台共用。只读。
 (function () {
-  // 12×12 像素图：. 透明，其余字母对应颜色
-  const ICONS = {
-    win: { pal: { g: "#39ff88", d: "#0a7a3c", y: "#ffd400", w: "#eafff3" }, map: [
-      "....yyyy....", "..yywwyyyy..", ".yywyyyyyyy.", ".ywyyddyyyy.", "yywyyddyyyyy", "yyyyddddyyyy",
-      "yyyyyddyyyyy", "yyyyyddyyyyy", ".yyyyddyyyy.", ".yyyyyyyyyy.", "..yyyyyyyy..", "....yyyy...." ] },
-    rocket: { pal: { g: "#39ff88", w: "#eafff3", c: "#00e5ff", o: "#ffb000", r: "#ff2e63" }, map: [
-      ".....gg.....", "....gwwg....", "....gwwg....", "...ggccgg...", "...gwccwg...", "...gwwwwg...",
-      "..ggwwwwgg..", ".gg.gwwg.gg.", ".g..gggg..g.", ".....oo.....", "....orro....", ".....rr....." ] },
-    skull: { pal: { w: "#ffd6e0", r: "#ff2e63", k: "#06050d" }, map: [
-      "...wwwwww...", "..wwwwwwww..", ".wwwwwwwwww.", ".wwkkwwkkww.", ".wwkkwwkkww.", ".wwwwkkwwww.",
-      "..wwwwwwww..", "...wkwkwk...", "...wwwwww...", ".r.r.r.r.r..", "r.r.r.r.r.r.", "............" ] },
-    flat: { pal: { c: "#00e5ff", k: "#06050d" }, map: [
-      "..cccccccc..", ".cccccccccc.", "cccccccccccc", "cckkcccckkcc", "cckkcccckkcc", "cccccccccccc",
-      "cccccccccccc", "cckkkkkkkkcc", "cccccccccccc", ".cccccccccc.", "..cccccccc..", "............" ] },
-  };
-  function icon(name, px) {
-    const ic = ICONS[name], cv = document.createElement("canvas");
-    cv.width = 12 * px; cv.height = 12 * px;
-    const g = cv.getContext("2d");
-    ic.map.forEach((row, y) => [...row].forEach((ch, x) => { if (ch !== ".") { g.fillStyle = ic.pal[ch]; g.fillRect(x * px, y * px, px, px); } }));
-    return cv;
-  }
   const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const money = v => v == null ? "—" : (v >= 0 ? "+" : "-") + "$" + Math.abs(v).toLocaleString("en-US", { maximumFractionDigits: 0 });
   let audio = null, lastStop = "";

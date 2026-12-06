@@ -28,7 +28,6 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import osutil  # noqa: E402
 BASE = HERE.parent
-sys.path.insert(0, str(HERE))
 REPORT_DIR = BASE / "报告"
 CONFIG = BASE / "设置.json"
 PY = sys.executable
@@ -366,7 +365,6 @@ def today():
                            lim=p.get("限制") or {})
     rp = T.ROOT / str(day) / "盘前资料.md"
     res["pack"] = dt.datetime.fromtimestamp(rp.stat().st_mtime).strftime("%m-%d %H:%M") if rp.exists() else None
-    res["analysis"] = (T.ROOT / str(day) / "盘前分析.md").exists()
     try:
         cfg = load_cfg()
         m = cfg.get("moomoo") or {}
@@ -728,7 +726,7 @@ class H(BaseHTTPRequestHandler):
             if self.path in ("/", "/index.html"):
                 import version
                 self._send(200, version.page(HERE / "console.html"), "text/html; charset=utf-8")
-            elif self.path in ("/cyber.css", "/cyber.js", "/yuheng.css"):
+            elif self.path in ("/cyber.js", "/yuheng.css"):
                 self._send(200, (HERE / self.path[1:]).read_bytes(),
                            "text/css; charset=utf-8" if self.path.endswith(".css") else "application/javascript; charset=utf-8")
             elif self.path.startswith("/brand/"):       # 玉衡标志素材（只认 brand 目录下的文件名）

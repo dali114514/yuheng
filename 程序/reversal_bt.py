@@ -17,7 +17,6 @@
   成本：每笔 0.01 倍日线 ATR，换算成 R 扣掉（止损越窄扣得越多）
   每只股票每天每个方向只取第一笔。只用当时已收盘的K线。
 """
-import json
 import sys
 from pathlib import Path
 
@@ -192,32 +191,6 @@ def run(codes=None, log=print):
                                      qqq=(qa or 0) * d, level=res["level"], t_sweep=res["t_sweep"], t_mss=res["t_mss"]))
         log(f"  · {code}")
     return pd.DataFrame(rows)
-
-
-def ci(x):
-    x = np.asarray(x, float)
-    x = x[~np.isnan(x)]
-    if len(x) < 2:
-        return (np.nan, np.nan, np.nan)
-    m, se = x.mean(), x.std(ddof=1) / np.sqrt(len(x))
-    return m, m - 1.96 * se, m + 1.96 * se
-
-
-def day_ci(df, col):
-    """按交易日聚合后的区间（同一天的股票彼此相关，这个更诚实）。"""
-    g = df.groupby("date")[col].mean()
-    return ci(g.values)
-
-
-def line(df):
-    if not len(df):
-        return "0 笔"
-    net = df.R - df.cost_R
-    m, lo, hi = day_ci(df.assign(net=net), "net")
-    months = df.assign(net=net).groupby(df.date.str[:7]).net.mean()
-    return (f"{len(df)} 笔 · 赚钱 {(df.R > 0).mean() * 100:.0f}% · 毛 {df.R.mean():+.3f}R · 成本 {df.cost_R.mean():.3f}R · "
-            f"**净 {net.mean():+.3f}R**（按日 95%：{lo:+.3f} ~ {hi:+.3f}）· 扣两倍成本 {(df.R - 2 * df.cost_R).mean():+.3f}R · "
-            f"{(months > 0).sum()}/{len(months)} 个月为正 · 止损中位 ${df.risk_usd.median():.2f}")
 
 
 if __name__ == "__main__":

@@ -19,7 +19,6 @@ import time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-import numpy as np
 import pandas as pd
 
 HERE = Path(__file__).resolve().parent
