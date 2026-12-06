@@ -130,18 +130,13 @@ def load_config():
                 out[k] = v
         return out
 
-    user, broken = {}, False
+    user = {}
     if CONFIG_PATH.exists():
         try:
             user = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
         except Exception:
-            broken = True
             print("⚠ 设置.json 格式有误，本次使用默认设置（文件未改动）。")
-    cfg = merge(DEFAULT_CONFIG, user)
-    # 文件不存在，或旧版本缺少新设置项时，写回补全后的设置（格式错误时不覆盖）
-    if not broken and (not CONFIG_PATH.exists() or cfg != user):
-        CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-    return cfg
+    return merge(DEFAULT_CONFIG, user)
 
 
 # ---------------------------------------------------------------- 数据：Yahoo
