@@ -75,47 +75,50 @@ def load_settings(log):
                 out.append(d)
         return out
 
-    for d in rows("个股参数"):
-        code = _code(d.get("代码"))
-        if not code:
-            continue
-        p = {
-            "名称": str(d.get("名称") or "").strip(),
-            "板块": str(d.get("板块") or "").strip(),
-            "对比ETF": _code(d.get("对比ETF")),
-            "放量倍数": _num(d.get("放量倍数"), None),
-            "明显放量倍数": _num(d.get("明显放量倍数"), None),
-            "RSI超卖": _num(d.get("RSI超卖"), None),
-            "RSI超买": _num(d.get("RSI超买"), None),
-            "临近距离%": _num(d.get("临近距离%"), None),
-            "加入报告": str(d.get("加入报告") or "是").strip() not in ("否", "N", "n", "no", "No"),
-        }
-        if code in ("默认", "DEFAULT"):
-            for k in DEFAULT_PARAMS:
-                if p.get(k) not in (None, ""):
-                    defaults[k] = p[k]
-            continue
-        params[code] = p
-        order.append(code)
+    try:
+        for d in rows("个股参数"):
+            code = _code(d.get("代码"))
+            if not code:
+                continue
+            p = {
+                "名称": str(d.get("名称") or "").strip(),
+                "板块": str(d.get("板块") or "").strip(),
+                "对比ETF": _code(d.get("对比ETF")),
+                "放量倍数": _num(d.get("放量倍数"), None),
+                "明显放量倍数": _num(d.get("明显放量倍数"), None),
+                "RSI超卖": _num(d.get("RSI超卖"), None),
+                "RSI超买": _num(d.get("RSI超买"), None),
+                "临近距离%": _num(d.get("临近距离%"), None),
+                "加入报告": str(d.get("加入报告") or "是").strip() not in ("否", "N", "n", "no", "No"),
+            }
+            if code in ("默认", "DEFAULT"):
+                for k in DEFAULT_PARAMS:
+                    if p.get(k) not in (None, ""):
+                        defaults[k] = p[k]
+                continue
+            params[code] = p
+            order.append(code)
 
-    for i, d in enumerate(rows("关键位")):
-        code = _code(d.get("代码"))
-        price = _num(d.get("价格"), None)
-        if not code or price is None:
-            continue
-        if str(d.get("启用") or "是").strip() in ("否", "N", "n", "no", "No"):
-            continue
-        t = str(d.get("类型") or "关键").strip()
-        if t not in LINE_TYPES:
-            t = "关键"
-        lines.append(dict(code=code, type=t, price=price,
-                          note=str(d.get("备注") or "").strip(), src="手动"))
+        for i, d in enumerate(rows("关键位")):
+            code = _code(d.get("代码"))
+            price = _num(d.get("价格"), None)
+            if not code or price is None:
+                continue
+            if str(d.get("启用") or "是").strip() in ("否", "N", "n", "no", "No"):
+                continue
+            t = str(d.get("类型") or "关键").strip()
+            if t not in LINE_TYPES:
+                t = "关键"
+            lines.append(dict(code=code, type=t, price=price,
+                              note=str(d.get("备注") or "").strip(), src="手动"))
 
-    for d in rows("公司档案"):
-        code = _code(d.get("代码"))
-        if code:
-            profiles[code] = {k: str(v).strip() for k, v in d.items()
-                              if k != "代码" and v not in (None, "")}
+        for d in rows("公司档案"):
+            code = _code(d.get("代码"))
+            if code:
+                profiles[code] = {k: str(v).strip() for k, v in d.items()
+                                  if k != "代码" and v not in (None, "")}
+    finally:
+        wb.close()
     log(f"  ✓ 个股设置.xlsx：{len(params)} 只股票参数，{len(lines)} 条自定义关键位")
     return params, defaults, lines, profiles, order
 
@@ -325,7 +328,9 @@ def rsi(close, n=14):
     up = d.clip(lower=0).ewm(alpha=1 / n, adjust=False, min_periods=n).mean()
     dn = (-d.clip(upper=0)).ewm(alpha=1 / n, adjust=False, min_periods=n).mean()
     rs = up / dn.replace(0, np.nan)
-    return (100 - 100 / (1 + rs)).fillna(100)
+    out = 100 - 100 / (1 + rs)
+    zero_dn = up.notna() & (dn == 0)
+    return out.mask(zero_dn & (up > 0), 100.0).mask(zero_dn & (up == 0), 50.0)
 
 
 def macd(close, fast=12, slow=26, sig=9):
@@ -787,7 +792,8 @@ def add_to_doc(S, h):
                 para(f"{label}：{pr[label]}", size=9.5, space_after=2)
         ed = ex.get("earnings")
         if ed:
-            days = (ed - dt.date.today()).days
+            from zoneinfo import ZoneInfo
+            days = (ed - dt.datetime.now(ZoneInfo("America/New_York")).date()).days
             warn = days >= 0 and days <= 14
             para(f"下次财报：{ed}（{'还有 ' + str(days) + ' 天' if days >= 0 else '已过'}）" +
                  ("　⚠ 两周内发财报，注意波动和指引" if warn else ""),

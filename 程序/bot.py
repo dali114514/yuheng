@@ -84,6 +84,7 @@ def job_mark(name, day):
         d = {}
     d[name] = str(day)
     try:
+        JOBS_FILE.parent.mkdir(parents=True, exist_ok=True)
         JOBS_FILE.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
     except Exception as e:
         log(f"记录定时任务状态失败：{e!r}")
@@ -188,6 +189,7 @@ async def do_report(msg, discord):
             out, _ = await asyncio.wait_for(proc.communicate(), timeout=900)
         except asyncio.TimeoutError:
             proc.kill()
+            await proc.wait()
             await msg.reply("❌ 生成报告超时（15 分钟），请稍后再试。")
             log("报告超时")
             return
@@ -315,7 +317,12 @@ async def _grok_publish(fallback_send=None):
     ch_rep = CLIENT.get_channel(int(channel_for(s, "报告"))) if channel_for(s, "报告") else None
     for m in grokscan.brief(res):
         if m.strip():
-            await (ch_brief.send(m) if ch_brief else fallback_send(m))
+            if ch_brief:
+                await ch_brief.send(m)
+            elif fallback_send:
+                await fallback_send(m)
+            else:
+                log("Grok 简讯未发送：未配置 #快讯 频道")
     path = None
     try:
         path = await asyncio.to_thread(grokscan.word_report, res, BASE / "报告")
@@ -404,20 +411,22 @@ async def auto_night_loop(client):
                         and not job_done("night", now.date())):
                     sent_on = now.date()
                     job_mark("night", now.date())
-                    target = channel_for(s, "快讯")
-                    ch = client.get_channel(int(target)) if target else None
-                    if ch is None:
-                        log("自动夜盘复盘：找不到 #快讯 频道")
-                    else:
-                        async with NIGHT_LOCK:
-                            import nightly
-                            cfg, _ = settings()
-                            msgs = [m for m in await asyncio.to_thread(nightly.build, cfg, log) if m and m.strip()]
-                            _save_nightly(msgs)
-                            if a.get("发到Discord", True):
+                    async with NIGHT_LOCK:
+                        import nightly
+                        cfg, _ = settings()
+                        msgs = [m for m in await asyncio.to_thread(nightly.build, cfg, log) if m and m.strip()]
+                        _save_nightly(msgs)
+                        if a.get("发到Discord", True):
+                            target = channel_for(s, "快讯")
+                            ch = client.get_channel(int(target)) if target else None
+                            if ch is None:
+                                log("自动夜盘复盘：已存本地，但找不到 #快讯 频道，未发送")
+                            else:
                                 for m in msgs:
                                     await ch.send(m)
-                        log(f"自动夜盘复盘已完成（{'已发到 #' + ch.name if a.get('发到Discord', True) else '只存进今日文件夹，内容合进今日简报'}）")
+                                log(f"自动夜盘复盘已完成（已发到 #{ch.name}）")
+                        else:
+                            log("自动夜盘复盘已完成（只存进今日文件夹，内容合进今日简报）")
         except Exception as e:
             log(f"自动夜盘复盘出错：{e!r}")
         await asyncio.sleep(30)
@@ -635,7 +644,16 @@ async def auto_weekly_loop(client):
 def _chunks(text, n=1900):
     out, cur = [], ""
     for line in text.split("\n"):
-        if len(cur) + len(line) + 1 > n:
+        if len(line) + 1 > n:
+            if cur.strip():
+                out.append(cur)
+                cur = ""
+            for i in range(0, len(line), n):
+                part = line[i:i + n]
+                if part.strip():
+                    out.append(part)
+            continue
+        if cur and len(cur) + len(line) + 1 > n:
             out.append(cur)
             cur = ""
         cur += line + "\n"
@@ -675,20 +693,21 @@ async def do_reason(msg):
     await msg.reply(await asyncio.to_thread(journal.set_reason, text))
 
 
-async def do_review(msg, channel=None):
+async def do_review(msg, channel=None, send=True):
     import review
     if REVIEW_LOCK.locked():
         if msg:
             await msg.reply("复盘正在进行中，稍等一下。")
-        return
+        return None
     async with REVIEW_LOCK:
         if msg:
             await msg.reply("开始收盘复盘：K 线入库 → 拉成交 → 匹配信号 → 评估结果，约 1–3 分钟……")
         cfg, _ = settings()
         text = await asyncio.to_thread(review.run, cfg, log)
-        ch = channel or msg.channel
-        for part in _chunks(text):
-            await ch.send(part)
+        if send:
+            ch = channel or msg.channel
+            for part in _chunks(text):
+                await ch.send(part)
         return text
 
 
@@ -742,6 +761,8 @@ async def auto_close_loop(client):
                     sent_on = now.date()
                     job_mark("close", now.date())
                     ok = False
+                    last_text = ""
+                    ch = None
                     try:
                         target = channel_for(s, "报告")
                         ch = client.get_channel(int(target)) if target else None
@@ -749,14 +770,27 @@ async def auto_close_loop(client):
                             log("自动收盘复盘：找不到 #报告 频道")
                             ok = True                         # 设置问题，重试也没用
                         else:
-                            text = await do_review(None, channel=ch) or ""
-                            ok = not any(x in text for x in ("✗ K 线入库", "K 线没有入库", "1 分钟 0 根"))
-                            log(f"自动收盘复盘已发送到 #{ch.name}" + ("" if ok else "（K 线没入库，5 分钟后重试）"))
+                            last_text = await do_review(None, channel=ch, send=False) or ""
+                            ok = bool(last_text) and not any(x in last_text for x in ("✗ K 线入库", "K 线没有入库", "1 分钟 0 根"))
+                            if ok:
+                                for part in _chunks(last_text):
+                                    await ch.send(part)
+                                log(f"自动收盘复盘已发送到 #{ch.name}")
+                            else:
+                                log("自动收盘复盘未完成（K 线未入库或复盘锁占用），5 分钟后重试")
                     except Exception as e:
                         log(f"自动收盘复盘出错：{e!r}（5 分钟后重试）")
                     if not ok:
-                        sent_on, next_try = None, time.time() + 300
-                        job_mark("close", "")
+                        if time.time() + 300 >= (due + dt.timedelta(hours=3)).timestamp():
+                            if ch is not None:
+                                try:
+                                    await ch.send(f"⚠ 自动收盘复盘重试 3 小时仍未成功（{now:%Y-%m-%d}），请检查 OpenD 后手动发「复盘」。")
+                                except Exception:
+                                    pass
+                            log("自动收盘复盘：已到 3 小时重试上限，结束今日重试")
+                        else:
+                            sent_on, next_try = None, time.time() + 300
+                            job_mark("close", "")
         except Exception as e:
             log(f"自动收盘复盘出错：{e!r}")
         await asyncio.sleep(30)

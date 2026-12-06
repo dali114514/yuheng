@@ -126,6 +126,8 @@ def bull(o, h, l, c, t, a, pdl):
                         break
                     if l[k2] <= lim:
                         e = min(o[k2], lim)
+                        if e <= stop:
+                            break
                         rr = e - stop
                         res = (-1.0, rr / a) if l[k2] <= stop else (sim(o, h, l, c, t, e, stop, e + 2 * rr if tg_name.endswith("_2R") else tgt, k2 + 1), rr / a)
                         break

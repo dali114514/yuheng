@@ -86,7 +86,20 @@ CHILD_ENV = dict(PYTHONWARNINGS="ignore", PYTHONUNBUFFERED="1", PYTHONUTF8="1") 
 
 
 def spawn(script, outname):
-    logf = (REPORT_DIR / outname).open("a", encoding="utf-8")
+    REPORT_DIR.mkdir(parents=True, exist_ok=True)
+    lp = REPORT_DIR / outname
+    try:
+        if lp.exists() and lp.stat().st_size > 10 * 1024 * 1024:
+            with lp.open("rb") as f:
+                f.seek(-2 * 1024 * 1024, os.SEEK_END)
+                tail = f.read()
+            nl = tail.find(b"\n")
+            if nl != -1:
+                tail = tail[nl + 1:]
+            lp.write_bytes(tail)
+    except OSError:
+        pass
+    logf = lp.open("a", encoding="utf-8")
     pre = osutil.caffeinate_prefix() + ARCH
     return subprocess.Popen(pre + [PY, str(HERE / script)], cwd=str(BASE), stdout=logf, stderr=subprocess.STDOUT,
                             stdin=subprocess.DEVNULL, env=dict(os.environ, **CHILD_ENV), **osutil.detach_kwargs())
@@ -332,8 +345,10 @@ def status():
     except Exception as e:
         out.append(dict(key="data", name="历史 K 线", ok=False, warn=True, text=f"读不到：{e}"))
     n = et_now()
+    with _JOBS_LOCK:
+        jobs_snap = {k: dict(v, out=v.get("out", "")[-20000:]) for k, v in JOBS.items()}
     return dict(lights=out, et=n.strftime("%m-%d %H:%M"), session=session_name(n),
-                local=dt.datetime.now().strftime("%H:%M"), jobs={k: dict(v, out=v.get("out", "")[-20000:]) for k, v in JOBS.items()})
+                local=dt.datetime.now().strftime("%H:%M"), jobs=jobs_snap)
 
 
 # ================================================================ 今日数据
@@ -432,16 +447,19 @@ def settings_save(path, value):
         value = [x.strip().upper() for x in str(value or "").replace("，", ",").split(",") if x.strip()]
     else:
         value = str(value or "").strip()
-    raw = json.loads(CONFIG.read_text(encoding="utf-8"))
-    d = raw
-    keys = path.split(".")
-    for k in keys[:-1]:
-        d = d.setdefault(k, {})
-    old = d.get(keys[-1])
-    d[keys[-1]] = value
-    tmp = CONFIG.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, CONFIG)
+    with _CFG_LOCK:
+        raw = json.loads(CONFIG.read_text(encoding="utf-8"))
+        d = raw
+        keys = path.split(".")
+        for k in keys[:-1]:
+            if not isinstance(d.get(k), dict):
+                d[k] = {}
+            d = d[k]
+        old = d.get(keys[-1])
+        d[keys[-1]] = value
+        tmp = CONFIG.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, CONFIG)
     log(f"设置 {path}：{old!r} → {value!r}")
     try:
         import store
@@ -459,20 +477,25 @@ def settings_save(path, value):
 
 
 # ================================================================ 后台任务
+_CFG_LOCK = threading.Lock()
+_JOBS_LOCK = threading.Lock()
 JOBS = {}
 
 
 def run_job(name, fn):
-    if JOBS.get(name, {}).get("running"):
-        return False
-    JOBS[name] = dict(running=True, start=dt.datetime.now().strftime("%H:%M:%S"), out="")
+    with _JOBS_LOCK:
+        if JOBS.get(name, {}).get("running"):
+            return False
+        JOBS[name] = dict(running=True, start=dt.datetime.now().strftime("%H:%M:%S"), out="")
 
     def go():
         try:
             out = fn()
-            JOBS[name].update(running=False, ok=True, out=str(out or "完成"), end=dt.datetime.now().strftime("%H:%M:%S"))
+            with _JOBS_LOCK:
+                JOBS[name].update(running=False, ok=True, out=str(out or "完成"), end=dt.datetime.now().strftime("%H:%M:%S"))
         except Exception as e:
-            JOBS[name].update(running=False, ok=False, out=f"出错：{type(e).__name__}: {e}", end=dt.datetime.now().strftime("%H:%M:%S"))
+            with _JOBS_LOCK:
+                JOBS[name].update(running=False, ok=False, out=f"出错：{type(e).__name__}: {e}", end=dt.datetime.now().strftime("%H:%M:%S"))
             log(f"任务 {name} 出错：" + traceback.format_exc())
     threading.Thread(target=go, daemon=True).start()
     return True
@@ -539,45 +562,54 @@ def run_tool(key, code=None):
     if key not in TOOLS:
         return False, "未知工具"
     group, label, args, _, heavy = TOOLS[key]
-    if JOBS.get(key, {}).get("running"):
-        return False, f"「{label}」正在运行"
-    if heavy:
-        busy = [TOOLS[k][1] for k, j in JOBS.items() if k in TOOLS and TOOLS[k][4] and j.get("running")]
-        if busy:
-            return False, f"「{busy[0]}」正在用 K 线库，等它跑完再点"
     if "{code}" in args:
         code = str(code or "").strip().upper().lstrip("$")
         if not code or len(code) > 10 or not all(ch.isalnum() or ch == "." for ch in code):
             return False, "先填股票代码，例如 NVDA"
         args = tuple(code if a == "{code}" else a for a in args)
+    title = label + (f" {code}" if code and "{code}" in TOOLS[key][2] else "")
+    with _JOBS_LOCK:
+        if JOBS.get(key, {}).get("running"):
+            return False, f"「{label}」正在运行"
+        if heavy:
+            busy = [TOOLS[k][1] for k, j in JOBS.items() if k in TOOLS and TOOLS[k][4] and j.get("running")]
+            if busy:
+                return False, f"「{busy[0]}」正在用 K 线库，等它跑完再点"
+        JOBS[key] = dict(running=True, label=title, start=dt.datetime.now().strftime("%H:%M:%S"), out="")
     cmd = osutil.caffeinate_prefix(heavy) + ARCH + [PY]
     cmd += ["-c", args[1]] if args[0] == "-c" else [str(HERE / args[0])] + list(args[1:])
-    title = label + (f" {code}" if code and "{code}" in TOOLS[key][2] else "")
-    JOBS[key] = dict(running=True, label=title, start=dt.datetime.now().strftime("%H:%M:%S"), out="")
 
     def go():
         try:
             p = subprocess.Popen(cmd, cwd=str(BASE), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                  text=True, encoding="utf-8", errors="replace",
                                  env=dict(os.environ, **CHILD_ENV), **osutil.detach_kwargs())
-            JOBS[key]["pid"] = p.pid
+            with _JOBS_LOCK:
+                JOBS[key]["pid"] = p.pid
             for line in p.stdout:
-                JOBS[key]["out"] = (JOBS[key]["out"] + line)[-30000:]
+                with _JOBS_LOCK:
+                    JOBS[key]["out"] = (JOBS[key]["out"] + line)[-30000:]
             rc = p.wait()
-            JOBS[key].update(running=False, ok=rc == 0, end=dt.datetime.now().strftime("%H:%M:%S"),
-                             out=JOBS[key]["out"].strip() or ("完成" if rc == 0 else f"出错（退出码 {rc}）"))
+            with _JOBS_LOCK:
+                JOBS[key].update(running=False, ok=rc == 0, end=dt.datetime.now().strftime("%H:%M:%S"),
+                                 out=JOBS[key]["out"].strip() or ("完成" if rc == 0 else f"出错（退出码 {rc}）"))
         except Exception as e:
-            JOBS[key].update(running=False, ok=False, out=f"出错：{type(e).__name__}: {e}", end=dt.datetime.now().strftime("%H:%M:%S"))
+            with _JOBS_LOCK:
+                JOBS[key].update(running=False, ok=False, out=f"出错：{type(e).__name__}: {e}", end=dt.datetime.now().strftime("%H:%M:%S"))
             log(f"工具 {label} 出错：" + traceback.format_exc())
-        log(f"工具 {title}：{'完成' if JOBS[key].get('ok') else '失败'}")
+        with _JOBS_LOCK:
+            ok_flag = JOBS[key].get("ok")
+        log(f"工具 {title}：{'完成' if ok_flag else '失败'}")
     threading.Thread(target=go, daemon=True).start()
     log(f"工具 {title}：开始")
     return True, f"开始：{title}"
 
 
 def stop_tool(key):
-    pid = JOBS.get(key, {}).get("pid")
-    if pid and JOBS[key].get("running"):
+    with _JOBS_LOCK:
+        j = JOBS.get(key) or {}
+        pid = j.get("pid") if j.get("running") else None
+    if pid:
         osutil.kill_tree(pid)
         return True
     return False
@@ -625,13 +657,14 @@ def _dash_current():
 
 
 def open_dash():
-    """盯盘界面（dash.py，网页 8767）：没开就开，程序更新过就重启。"""
+    """盯盘界面（dash.py，网页 8767）：没开就开，程序更新过就通过守护重启。"""
     if find_procs("dash.py") and not _dash_current():
         log("盯盘界面程序已更新，重启它")
+        SUP.reset("dash.py")
         kill_all("dash.py")
     if not find_procs("dash.py"):
-        subprocess.Popen(ARCH + [PY, str(HERE / "dash.py"), "--no-browser"], cwd=str(BASE),
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=dict(os.environ, **CHILD_ENV), **osutil.detach_kwargs())
+        SUP.reset("dash.py")
+        SUP.ensure("dash.py", "盯盘界面_窗口输出.txt")
         time.sleep(2)
     open_url("http://127.0.0.1:8767/")
 
@@ -644,6 +677,9 @@ def open_url(url, app=False):
         subprocess.Popen(["open", url])
     else:
         webbrowser.open(url)
+
+
+_QUITTING = threading.Event()
 
 
 def quit_all():
@@ -661,6 +697,17 @@ def quit_all():
 
 
 # ================================================================ 网页
+def _host_ok(host_hdr):
+    """防 DNS 重绑定：只认本机地址。"""
+    if not host_hdr or any(ch in host_hdr for ch in ("@", "/", "\\", " ", "\t", "\r", "\n")):
+        return False
+    try:
+        h = (urllib.parse.urlsplit("//" + host_hdr).hostname or "").lower()
+    except Exception:
+        return False
+    return h in ("127.0.0.1", "localhost", "::1")
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -669,11 +716,14 @@ class H(BaseHTTPRequestHandler):
         b = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False, default=str).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(b)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(b)
 
     def do_GET(self):
+        if not _host_ok(self.headers.get("Host")):
+            return self._send(403, {"error": "forbidden"})
         try:
             if self.path in ("/", "/index.html"):
                 import version
@@ -683,8 +733,9 @@ class H(BaseHTTPRequestHandler):
                            "text/css; charset=utf-8" if self.path.endswith(".css") else "application/javascript; charset=utf-8")
             elif self.path.startswith("/brand/"):       # 玉衡标志素材（只认 brand 目录下的文件名）
                 name = self.path.removeprefix("/brand/").split("?")[0]
-                f = HERE / "brand" / name
-                if "/" in name or ".." in name or not f.is_file():
+                brand = (HERE / "brand").resolve()
+                f = (brand / name).resolve()
+                if "/" in name or "\\" in name or ".." in name or f.parent != brand or not f.is_file():
                     return self._send(404, {"error": "not found"})
                 self._send(200, f.read_bytes(), "image/png" if name.endswith(".png") else "image/x-icon")
             elif self.path.split("?")[0] in ("/pre", "/premarket.html"):     # 盘前分析：每只股票一块，点开看形态概率
@@ -716,7 +767,8 @@ class H(BaseHTTPRequestHandler):
                 self._send(200, f.read_bytes())
             elif self.path.startswith("/api/job"):       # 单个工具的输出（策略库页轮询用）
                 key = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("key", [""])[0]
-                j = JOBS.get(key, {})
+                with _JOBS_LOCK:
+                    j = dict(JOBS.get(key) or {})
                 self._send(200, {"running": bool(j.get("running")), "ok": j.get("ok"), "out": j.get("out", "")[-20000:]})
             elif self.path == "/api/pos":
                 import roll
@@ -740,7 +792,9 @@ class H(BaseHTTPRequestHandler):
             self._send(500, {"error": f"{type(e).__name__}: {e}"})
 
     def do_POST(self):
-        if self.headers.get("Origin") not in (None, f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}"):
+        if not _host_ok(self.headers.get("Host")):
+            return self._send(403, {"error": "forbidden"})
+        if self.headers.get("Origin") not in (None, f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}", f"http://[::1]:{PORT}"):
             return self._send(403, {"error": "forbidden"})
         try:
             n = int(self.headers.get("Content-Length") or 0)
@@ -772,7 +826,9 @@ class H(BaseHTTPRequestHandler):
                     osutil.open_path(REPORT_DIR)
                 elif a == "quit":
                     self._send(200, {"ok": True})
-                    quit_all()
+                    if not _QUITTING.is_set():
+                        _QUITTING.set()
+                        threading.Thread(target=quit_all, daemon=True).start()
                     return
                 else:
                     return self._send(400, {"error": "未知操作"})

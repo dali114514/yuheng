@@ -48,7 +48,7 @@ def build(today=None, path=None, ai=True, cfg=None):
     a, b = str(mon), str(fri)
     con = store.connect(path)
     try:
-        for mod in ("journal", "risk", "engine"):
+        for mod in ("journal", "risk", "guard", "engine"):
             try:
                 m = __import__(mod)
                 for s in (getattr(m, "SCHEMA", None) if isinstance(getattr(m, "SCHEMA", None), str) else None,):
@@ -89,13 +89,27 @@ def build(today=None, path=None, ai=True, cfg=None):
         # ② 纪律
         days = [mon + dt.timedelta(days=i) for i in range(5)]
         plans = {r[0]: r[1] for r in _q(con, "SELECT date, max_trades FROM daily_plan WHERE date BETWEEN ? AND ?", (a, b))}
+        try:
+            import today as T
+            for d_ in days:
+                p_ = T.load_plan(d_)
+                if p_:
+                    plans[str(d_)] = (p_.get("限制") or {}).get("最多笔数")
+        except Exception:
+            pass
         per_day = {}
         for t in tr:
             per_day[t[6]] = per_day.get(t[6], 0) + 1
         traded = [str(d) for d in days if per_day.get(str(d))]
         no_plan = [d for d in traded if d not in plans]
-        over = [d for d in traded if plans.get(d) and per_day[d] > plans[d]]
-        hit = _q(con, "SELECT date FROM risk_events WHERE kind = '亏损' AND date BETWEEN ? AND ?", (a, b))
+        def _max_tr(v):
+            try:
+                n = int(v)
+                return n if n > 0 else None
+            except Exception:
+                return None
+        over = [d for d in traded if (mt := _max_tr(plans.get(d))) and per_day[d] > mt]
+        hit = _q(con, "SELECT DISTINCT date FROM discipline_events WHERE kind = '到亏损上限' AND date BETWEEN ? AND ?", (a, b))
         opp = sum(1 for t in tr if t[0] == "方向相反" or (t[5] and "相反" in t[5]))
         L.append(f"\n**纪律**：交易日 {len(traded)} 天里，没写计划 {len(no_plan)} 天，超出计划笔数 {len(over)} 天，"
                  f"到单日亏损上限 {len(hit)} 天；和盘前计划方向相反的交易 {opp} 笔")
@@ -109,7 +123,7 @@ def build(today=None, path=None, ai=True, cfg=None):
             def eng(where, args):
                 rows = _q(con, "SELECT verdict, r_long, r_short FROM engine_calls WHERE evaluated = 1 " + where, args)
                 act = [(rl if "多" in v else rs) - cost for v, rl, rs in rows
-                       if (v.startswith("可以追") or v.startswith("等回")) and (rl if "多" in v else rs) is not None]
+                       if v.startswith(("可以追", "等回", "等反")) and (rl if "多" in v else rs) is not None]
                 return len(rows), act
             n1, a1 = eng("AND date BETWEEN ? AND ?", (a, b))
             n2, a2 = eng("", ())
