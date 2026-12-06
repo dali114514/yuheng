@@ -12,7 +12,6 @@
   美东 9:20–11:10、16:10–16:50 自动暂停，给盘中监测和收盘复盘让出接口额度。只读行情，不下单。
 """
 import datetime as dt
-import json
 import sys
 import time
 from pathlib import Path
@@ -20,6 +19,7 @@ from zoneinfo import ZoneInfo
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import osutil  # noqa: E402
 import history   # noqa: E402
 
 LONG = HERE / "data" / "history_long.db"
@@ -34,7 +34,6 @@ def log(t):
 
 
 def wait_quiet():
-    import osutil
     while True:
         n = dt.datetime.now(ET)
         m = n.hour * 60 + n.minute
@@ -71,7 +70,7 @@ def first_short(code):
 
 def run(codes):
     import stocks
-    cfg = json.loads((HERE.parent / "设置.json").read_text(encoding="utf-8"))
+    cfg = osutil.load_cfg()
     mm = None
     con = history.connect(LONG)
     try:
@@ -123,7 +122,6 @@ def check():
     if not LONG.exists():
         print("还没有长期库")
         return
-    import osutil
     c = osutil.db_ro(LONG)
     try:
         q = c.execute("SELECT DISTINCT substr(ts,1,10) d FROM bars_1m WHERE code='QQQ'").fetchall()

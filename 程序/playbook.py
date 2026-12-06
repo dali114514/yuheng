@@ -34,6 +34,7 @@ HERE = Path(__file__).resolve().parent
 BASE = HERE.parent
 LIB = HERE / "data" / "策略库"
 sys.path.insert(0, str(HERE))
+import osutil  # noqa: E402
 
 # 设置.json 里没有「预案」时使用以下默认值（只读，不自动写回 设置.json）
 DEFAULTS = {
@@ -54,13 +55,8 @@ DEFAULTS = {
 }
 
 
-
 def settings():
-    p = BASE / "设置.json"
-    try:
-        cfg = json.loads(p.read_text(encoding="utf-8"))
-    except Exception:
-        cfg = {}
+    cfg = osutil.load_cfg()
     s = dict(cfg.get("预案") or {})
     for k, v in DEFAULTS.items():
         s.setdefault(k, v)
@@ -235,11 +231,6 @@ GAP_NAMES = {"big_down": "大幅低开", "down": "低开", "flat": "平开", "up
 GAP_ORDER = ["big_down", "down", "flat", "up", "big_up"]
 
 
-def _gap_class(g):
-    import intraday
-    return intraday.gap_class(g)
-
-
 def _cell_ok(c, nin, nout):
     return bool(c and c.get("in") and c.get("out") and c["in"]["n"] >= nin and c["out"]["n"] >= nout
                 and c["in"]["avg"] > 0 and c["out"]["avg"] > 0)
@@ -250,7 +241,7 @@ def live_options(codes, log=print):
     import time as _t
     try:
         import flows
-        cfg = json.loads((BASE / "设置.json").read_text(encoding="utf-8"))
+        cfg = osutil.load_cfg()
         mm = flows._mm(cfg)
     except Exception as e:
         log(f"（读不到实时期权：{e}）")
@@ -261,7 +252,6 @@ def live_options(codes, log=print):
     try:
         ft, ctx = mm.ft, mm.ctx
         now_et = dt.datetime.now(ZoneInfo("America/New_York"))
-        import osutil
         m_et = now_et.hour * 60 + now_et.minute
         in_pre = osutil.is_trading_day(now_et.date()) and 240 <= m_et < 570
         def _fnum(v):
@@ -362,8 +352,8 @@ def build_intraday(st, live=True, log=print):
     smeta = {s["id"]: s for s in idx["strats"]}
     stmeta = {s["id"]: s for s in idx["stops"]}
     tmeta = {s["id"]: s for s in idx["targets"]}
+    import intraday
     try:                                       # 名字以程序里的为准（改名后不用等策略库重算）
-        import intraday
         for src, dst in ((intraday.STRATS, smeta), (intraday.STOPS, stmeta), (intraday.TARGETS, tmeta)):
             for s_ in src:
                 if s_["id"] in dst:
@@ -433,7 +423,7 @@ def build_intraday(st, live=True, log=print):
     if live and want:
         try:
             import today
-            cfg = json.loads((BASE / "设置.json").read_text(encoding="utf-8"))
+            cfg = osutil.load_cfg()
             q, _ = today.premarket_quotes(cfg)
             for s in stocks:
                 x = q.get(s["code"])
@@ -447,7 +437,7 @@ def build_intraday(st, live=True, log=print):
     for s in stocks:
         g = gaps.get(s["code"])
         s["gap_now"] = g
-        s["gap_now_class"] = _gap_class(g) if g is not None else None
+        s["gap_now_class"] = intraday.gap_class(g) if g is not None else None
         s["option"] = opts.get(s["code"])
         for b in s["branches"]:
             if b["level"] == "无":

@@ -16,6 +16,8 @@ C1 / C2 / C3 打法（1 分钟图）：规则判断，回测、盘中监测、�
 import numpy as np
 import pandas as pd
 
+import osutil
+
 DEFAULT = {
     "C1最小幅度_ATR": 0.05,       # 第 6 根离开盘价至少多少倍日线 ATR
     "信号K颜色一致": True,
@@ -40,11 +42,6 @@ def settings(cfg=None):
     s = dict(DEFAULT)
     s.update((cfg or {}).get("C2打法") or {})
     return s
-
-
-def _hm(x):
-    import osutil
-    return osutil.hm_to_min(x)
 
 
 def vwap(h, l, c, v):
@@ -102,7 +99,7 @@ def scan(bars, atr_d, cfg=None, s=None, prev_close=None):
                reasons=[f"C1 {'向上' if d == 1 else '向下'}：第 6 根收在开盘价和 VWAP {word}，等回踩 VWAP"
                         + ("或 FVG" if s["回踩区域"] == "VWAP或FVG" else "")])
     tol = s["回踩容差_ATR"] * atr_d
-    last_entry = _hm(s["最晚入场"])
+    last_entry = osutil.hm_to_min(s["最晚入场"])
     touched, c2_ext, wait = None, None, 0
     for i in range(k + 1, n):
         if touched is None:
@@ -170,7 +167,7 @@ def outcome(bars, sig, tend="16:00"):
         return dict(R=None, hit="开盘价已过止损", entry=e)
     target = e + d * (abs(sig["target"] - sig["entry"]) / abs(sig["entry"] - sig["stop"])) * risk
     for j in range(i + 1, len(o)):
-        if t[j] > _hm(tend):
+        if t[j] > osutil.hm_to_min(tend):
             return dict(R=d * (c[j - 1] - e) / risk, hit="到时间", entry=e)
         if (o[j] - stop) * d <= 0:
             return dict(R=d * (o[j] - e) / risk, hit="止损", entry=e)
@@ -262,7 +259,7 @@ def scan_b(bars, atr_d, qqq=None, prev_high=None, s=None):
     if bars is None or len(bars) < 6 or not atr_d or atr_d != atr_d:
         return None
     t = bars.index[-1]
-    if t.hour * 60 + t.minute > _hm(s["最晚"]):
+    if t.hour * 60 + t.minute > osutil.hm_to_min(s["最晚"]):
         return None
     o, h, l, c, v = (bars[x].values.astype(float) for x in ("open", "high", "low", "close", "volume"))
     tp = (h + l + c) / 3

@@ -26,7 +26,6 @@ US_WORDS = ["美联储", "鲍威尔", "FOMC", "降息", "加息", "美国", "美
             "零售销售", "GDP", "纳指", "标普", "道指", "美股", "财政部", "收益率", "通胀", "就业", "初请", "原油", "沃勒", "联储"]
 
 
-
 def _pct(x):
     return "—" if x is None else f"{x:+.2f}%"
 
@@ -166,7 +165,7 @@ def reddit_block(cfg, codes, items, max_read=3):
         for c, d in hot[:max_read]:
             try:
                 r = RW.read_posts(cfg, c, c, lambda *a: None)
-            except Exception as e:
+            except Exception:
                 r = None
             if r:
                 L.append(f"- {c}：{r.get('tone', '')}；{r.get('mood', '')}；看涨期权 / 看跌期权：{r.get('calls_puts', '—')}。{str(r.get('summary') or '')[:150]}")

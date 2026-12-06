@@ -436,7 +436,6 @@ def similar(code, q):
                 short=dict(mean=S["mean"], lo=S["lo"], hi=S["hi"], base=S["base"], win=S["win"], win_base=S["win_base"]))
 
 
-
 # ================================================================ 实时期权（gamma / delta）和资金流向
 OPT, FLOW, OLOCK = {}, {}, threading.Lock()
 

@@ -16,7 +16,6 @@
   纪律设置是「草稿」时只显示、不弹窗；「已锁定」才弹窗。只读：不下单、不撤单、不平仓。
 """
 import datetime as dt
-import json
 import re
 import signal
 import sys
@@ -39,7 +38,6 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS discipline_events (
 
 et_now = osutil.et_now
 cfg_all = osutil.load_cfg
-_hm = osutil.hm_to_min
 
 
 def log(t):
@@ -47,11 +45,6 @@ def log(t):
     with LOG.open("a", encoding="utf-8") as f:
         f.write(f"[{dt.datetime.now():%Y-%m-%d %H:%M:%S}] {t}\n")
     print(t, flush=True)
-
-
-def popup(title, msg, critical=True):
-    """重要的：弹窗 + 提示音；一般的：系统通知。macOS / Windows / Linux 都能用（osutil.popup）。"""
-    osutil.popup(title, msg, critical)
 
 
 _SEEN_DAY, _SEEN = None, set()
@@ -85,99 +78,7 @@ def record(day, kind, code, detail):
         return True
 
 
-# ================================================================ 成交 / 行情
-class Broker:
-    def __init__(self, cfg):
-        self.cfg, self.ft, self.ctx, self.accs = cfg, None, None, []
-        self._prev = {"day": None, "map": {}, "fail": {}}
-
-    def deals(self):
-        """今天的成交 [dict(code, side, qty, price, order_id, time)]；读不到返回 None。"""
-        import journal
-        if self.ctx is None:
-            con = journal.connect()
-            try:
-                self.ft, self.ctx, accs = journal.open_trade_ctx(self.cfg, lambda *a: None, con)
-            finally:
-                con.close()
-            if self.ctx is None:
-                return None
-            self.accs = accs
-        out = []
-        try:
-            for acc in self.accs:
-                ret, d = self.ctx.deal_list_query(trd_env=self.ft.TrdEnv.REAL, acc_id=int(acc), refresh_cache=True)
-                if ret != self.ft.RET_OK:
-                    continue
-                for _, r in d.iterrows():
-                    if str(r.get("code", "")).startswith("US.") and "CANCEL" not in str(r.get("status", "")).upper():
-                        out.append(dict(code=str(r["code"]), side=str(r["trd_side"]).upper(), qty=float(r["qty"]),
-                                        price=float(r["price"]), order_id=str(r.get("order_id") or ""),
-                                        time=str(r.get("create_time") or "")))
-        except Exception:
-            self.close()
-            return None
-        return out
-
-    def today_pnl(self, deals):
-        """复用已有的交易连接算今日盈亏（不重复建交易连接）；失败返回 None。"""
-        if self.ctx is None or deals is None:
-            return None
-        import risk
-        positions = []
-        try:
-            for acc in self.accs:
-                ret, d = self.ctx.position_list_query(trd_env=self.ft.TrdEnv.REAL, acc_id=int(acc), refresh_cache=True)
-                if ret != self.ft.RET_OK:
-                    return None
-                for _, r in d.iterrows():
-                    if str(r.get("code", "")).startswith("US."):
-                        positions.append(dict(code=str(r["code"]), qty=osutil.num(r.get("qty")),
-                                              today_pl_val=osutil.num(r.get("today_pl_val"))))
-        except Exception:
-            self.close()
-            return None
-        today_d = et_now().date()
-        if self._prev["day"] != today_d:
-            self._prev.update(day=today_d, map={}, fail={})
-        res = risk.compute(positions, deals, self._prev["map"])
-        now_t = time.time()
-        need = [c for c in res["missing"] if c not in self._prev["map"] and now_t - self._prev["fail"].get(c, 0.0) >= 60]
-        if need:
-            got = set()
-            try:
-                import stocks
-                mm = stocks.Moomoo(self.cfg.get("moomoo") or {}, lambda *a, **k: None)
-                if mm.ok:
-                    try:
-                        ret, d = mm.ctx.get_market_snapshot(need)
-                        if ret == mm.ft.RET_OK:
-                            for _, r in d.iterrows():
-                                code_ = str(r["code"])
-                                v = osutil.num(r.get("prev_close_price"))
-                                if v > 0:
-                                    self._prev["map"][code_] = v
-                                    self._prev["fail"].pop(code_, None)
-                                    got.add(code_)
-                    finally:
-                        mm.close()
-            except Exception:
-                pass
-            for c in need:
-                if c not in got:
-                    self._prev["fail"][c] = now_t
-            res = risk.compute(positions, deals, self._prev["map"])
-        return res["total"]
-
-    def close(self):
-        try:
-            if self.ctx is not None:
-                self.ctx.close()
-        except Exception:
-            pass
-        self.ctx = None
-
-
+# ================================================================ 行情
 def quotes(cfg, codes):
     if not codes:
         return {}
@@ -190,48 +91,32 @@ def quotes(cfg, codes):
         ret, df = mm.ctx.get_market_snapshot(["US." + c for c in codes])
         if ret == mm.ft.RET_OK:
             for _, r in df.iterrows():
-                out[str(r["code"]).replace("US.", "")] = dict(last=float(r.get("last_price") or 0),
-                                                               high=float(r.get("high_price") or 0),
-                                                               low=float(r.get("low_price") or 0))
+                out[str(r["code"]).replace("US.", "")] = dict(last=osutil.num(r.get("last_price")), high=osutil.num(r.get("high_price")),
+                                                               low=osutil.num(r.get("low_price")))
     finally:
         mm.close()
     return out
 
 
 # ================================================================ 检查
-def direction(code, side):
+def check(plan, deals, pnl, q, day, now, start=None):
+    """纯判断（方便测试）：返回 (要提醒的 [(kind, code, detail, critical)], 状态 dict)。
+    start = 开盘前的持仓（journal.start_positions）；读不到持仓时 None。开仓还是平仓看仓位（journal.mark_opens）。"""
     import journal
-    p = journal.parse(code)
-    if p["kind"] == "期权":
-        return p["underlying"], ("多" if p["opt_type"] == "CALL" else "空"), True
-    if side in ("BUY",):
-        return p["underlying"], "多", True
-    if side in ("SELL_SHORT",):
-        return p["underlying"], "空", True
-    return p["underlying"], None, False          # 卖出平仓 / 买回平仓
-
-
-def check(plan, deals, pnl, q, day, now):
-    """纯判断（方便测试）：返回 (要提醒的 [(kind, code, detail, critical)], 状态 dict)。"""
     lim = plan["限制"]
     names = {w["代码"]: w for w in plan["观察名单"]}
-    alerts, opens = [], {}
-    for d in deals or []:
-        und, dirn, is_open = direction(d["code"], d["side"])
+    q = {k: x for k, x in (q or {}).items() if x["last"] > 0 and x["high"] > 0 and x["low"] > 0}   # 开盘头几秒还没成交：高低价是 0，「低价 0 ≤ 认错价」会误报
+    alerts, opens, peak = [], {}, {}
+    for d, is_open, held in journal.mark_opens(deals or [], start):
         if not is_open:
             continue
-        if d["side"] == "SELL" or (d["side"] not in ("BUY", "SELL_SHORT")):
-            continue
+        peak[d["code"]] = max(peak.get(d["code"], 0.0), abs(held))       # 同一个合约同时拿着的张数（加仓算在一起，平掉的减掉）
         key = d["order_id"] or f"{d['code']}|{d['time']}"
-        o = opens.setdefault(key, dict(und=und, dirn=dirn, time=d["time"], code=d["code"], qty=0.0))
+        o = opens.setdefault(key, dict(und=journal.parse(d["code"])["underlying"], dirn=journal.open_dir(d["code"], journal.side_sign(d["side"])),
+                                       time=d["time"], code=d["code"], qty=0.0))
         o["qty"] += float(d.get("qty") or 0)
     mq = lim.get("每笔最多张数")
-    if mq:                                        # 同一个合约同时拿着的最多张数（加仓算在一起，平掉的减掉）
-        net, peak = {}, {}
-        for d in sorted(deals or [], key=lambda x: x["time"]):
-            sgn = 1 if d["side"] in ("BUY", "SELL_SHORT") else -1 if d["side"] in ("SELL", "BUY_BACK") else 0
-            net[d["code"]] = max(0.0, net.get(d["code"], 0.0) + sgn * float(d.get("qty") or 0))
-            peak[d["code"]] = max(peak.get(d["code"], 0.0), net[d["code"]])
+    if mq:
         for code, held in peak.items():               # 别用 q：q 是行情
             if held > float(mq):
                 alerts.append(("超过张数", code, f"{code} 同时拿了 {held:g} 张，今天每笔最多 {mq} 张（按大盘行情定的）", True))
@@ -242,7 +127,7 @@ def check(plan, deals, pnl, q, day, now):
         elif w is not None and lim.get("只做名单方向") and w.get("方向") in ("多", "空") and o["dirn"] != w["方向"]:
             alerts.append(("方向相反", o["und"], f"{o['und']} 今天只做{w['方向']}，你开的是{o['dirn']}", True))
         t = o["time"][11:16] if len(o["time"]) >= 16 else ""
-        if t and lim.get("最晚开仓") and _hm(t) > _hm(lim["最晚开仓"]):
+        if t and lim.get("最晚开仓") and osutil.hm_to_min(t) > osutil.hm_to_min(lim["最晚开仓"]):
             alerts.append(("过了开仓时间", o["und"], f"{t} 开了 {o['und']}，今天 {lim['最晚开仓']} 以后不开新仓", True))
     n = len(opens)
     mx = lim.get("最多笔数")
@@ -279,7 +164,7 @@ def check(plan, deals, pnl, q, day, now):
 
 def write_status(st, events):
     try:
-        STATUS.write_text(json.dumps(dict(st, events=events[-20:]), ensure_ascii=False), encoding="utf-8")
+        osutil.save_json(STATUS, dict(st, events=events[-20:]))
     except Exception:
         pass
     try:
@@ -307,13 +192,16 @@ def write_status(st, events):
 def main():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     log("纪律程序启动")
-    broker, events, cur_day = None, [], None
+    import journal
+    import risk
+    events, cur_day = [], None
     while True:
         try:
             cfg = cfg_all()
             n = et_now()
             m = n.hour * 60 + n.minute
-            day = today.session_day(n) if m < 960 else n.date()
+            closed_today = osutil.is_trading_day(n.date()) and m >= osutil.market_close_min(n.date())
+            day = n.date() if closed_today else today.session_day(n)       # 收盘后到半夜还显示今天的（半日市 13:00 收盘也一样）
             if day != cur_day:
                 events, cur_day = [], day
             plan = today.load_plan(day)
@@ -322,15 +210,16 @@ def main():
                 time.sleep(60)
                 continue
             live = osutil.market_open(n)
-            deals, pnl, q = [], None, {}
+            deals, pnl, q, start = [], None, {}, None
             if live:
-                broker = broker or Broker(cfg)
-                broker.cfg = cfg
-                deals = broker.deals()
-                pnl = broker.today_pnl(deals)
+                try:
+                    pos, deals = risk.fetch_today(cfg)
+                    pnl, start = risk.pnl(cfg, pos, deals)["total"], journal.start_positions(pos, deals)
+                except Exception:
+                    deals = None
                 codes = sorted({w["代码"] for w in plan["观察名单"]} | {str(r.get("代码") or "").upper() for r in plan.get("提醒") or []} - {""})
                 q = quotes(cfg, codes)
-            alerts, st = check(plan, deals, pnl, q, day, n)
+            alerts, st = check(plan, deals, pnl, q, day, n, start)
             for kind, code, detail, critical in alerts:
                 key = re.sub(r"[，（]?现价 [\d.,]+）?", "", detail)        # 同一个价位每天只提醒一次（不含现价，否则每分钟都算新的）
                 dedup = "到亏损上限" if kind == "到亏损上限" else (key if kind in ("到关键价位", "提醒", "到认错价") else kind + code + detail[:20])
@@ -338,7 +227,7 @@ def main():
                     events.append(f"{n:%H:%M} {kind}：{detail}")
                     log(f"{kind}：{detail}")
                     if st["locked"]:
-                        popup(f"纪律 · {kind}", detail + ("\n\n按今天定下的打法来。要改纪律，先跟 Claude 说明理由。" if critical else ""), critical)
+                        osutil.popup(f"纪律 · {kind}", detail + ("\n\n按今天定下的打法来。要改纪律，先跟 Claude 说明理由。" if critical else ""), critical)
             if deals is None:
                 st["note_deals"] = "读不到成交（OpenD 没连上？）"
             write_status(st, events)

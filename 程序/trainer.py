@@ -28,6 +28,7 @@ import pandas as pd
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import osutil  # noqa: E402
 import c2         # noqa: E402
 import history    # noqa: E402
 import outcomes   # noqa: E402
@@ -48,19 +49,10 @@ DEFAULT_SET = {
 
 def tset():
     s = dict(DEFAULT_SET)
-    try:
-        s.update((json.loads((HERE.parent / "设置.json").read_text(encoding="utf-8")).get("盘感训练") or {}))
-    except Exception:
-        pass
-    zones = []
-    for z in s.get("Kill_Zone") or []:
-        try:
-            a, b = [int(x[:2]) * 60 + int(x[3:5]) for x in str(z).replace("–", "-").split("-")]
-            zones.append((a, b))
-        except Exception:
-            pass
+    s.update(osutil.load_cfg().get("盘感训练") or {})
+    import engine_render
     codes = {str(c).strip().upper() for c in (s.get("大盘股名单") or []) if str(c).strip()}
-    return zones or [(570, 660), (810, 960)], codes
+    return engine_render.zones({"盘感训练": s}), codes
 
 
 def _zone_minutes(zones):
@@ -189,10 +181,7 @@ def new_c2():
         show, rev = _add_vwap(b.iloc[:c2.SIG_IDX + 1], b.iloc[c2.SIG_IDX + 1:])
         k = 100.0 / float(show["close"].iloc[-1])
         did = uuid.uuid4().hex[:12]
-        try:
-            cfg = json.loads((HERE.parent / "设置.json").read_text(encoding="utf-8"))
-        except Exception:
-            cfg = {}
+        cfg = osutil.load_cfg()
         rule = c2.scan(b, atr, cfg=cfg, prev_close=c2.prev_close(code, day))
         rule_r = c2.outcome(b, rule, tend="12:30") if rule["phase"] == "入场" else None
         if len(PENDING) >= 50:

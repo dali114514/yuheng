@@ -22,8 +22,6 @@ except Exception:
     pass
 
 HERE = Path(__file__).resolve().parent
-from zoneinfo import ZoneInfo
-ET = ZoneInfo("America/New_York")
 BASE = HERE.parent
 REPORT_DIR = BASE / "报告"
 PY = sys.executable
@@ -383,7 +381,7 @@ async def auto_pack_loop(client):
             a = s.get("今日简报") or {"启用": True, "时间": "08:45"}
             now = dt.datetime.now(ET)
             due = _due("pack", a.get("时间") or "08:45", now, done, window=None,
-                       weekday_ok=a.get("启用", True) and osutil.is_trading_day(now.date()) and now.hour < 16)
+                       weekday_ok=a.get("启用", True) and osutil.market_open(now, start_min=0))     # 收盘前（含半日市 13:00）才发
             if due:
                 g = (cfg.get("Grok盘前") or {})
                 try:

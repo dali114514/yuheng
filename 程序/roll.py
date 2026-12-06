@@ -2,7 +2,7 @@
 """
 广撒网滚仓（原打法 C，仓位方案）的持仓监测 —— 盯盘界面「持仓」面板用
 
-  只读 moomoo：持仓（position_list_query）、今天的成交（deal_list_query）。不下单、不撤单、不平仓。
+  只读 moomoo：今天的持仓和成交（risk.fetch_today）。不下单、不撤单、不平仓。
   每个持仓给一个状态（按严重程度）：
     止损   现价 ≤ 止损价 → 立刻平仓
     接近   浮亏到 接近止损_R
@@ -13,125 +13,57 @@
     试仓   其余
   止损价（每张权利金）= 成本 − min(止损_每张权利金, 成本 × 试仓止损比例)，两条取更严的。
   R = (现价 − 成本) ÷ (成本 − 止损价)。加仓后成本变了，R 跟着按新成本算。
-  账户层面：今日盈亏（risk.compute 同一口径）、今天连亏几笔、同时试仓几只、名单外 / 方向相反、单日亏损上限。
+  账户层面：今日盈亏（risk.pnl 同一口径）、今天连亏几笔、同时试仓几只、名单外 / 方向相反、单日亏损上限。
   参数：设置.json → 滚仓。
 """
 import datetime as dt
 import json
 import threading
 import time
-from pathlib import Path
-from zoneinfo import ZoneInfo
 
-HERE = Path(__file__).resolve().parent
-BASE = HERE.parent
-ET = ZoneInfo("America/New_York")
+import journal
+import osutil
+
+ET = osutil.ET
 DEFAULT = {"止损_每张权利金": 0.5, "试仓止损比例": 0.5, "试仓时限_分钟": 15, "走出来_R": 1.0, "锁利_R": 2.0,
            "接近止损_R": -0.7, "同时试仓最多": 3, "连亏停手笔数": 3}
 _LOCK = threading.Lock()
-_ST = {"ctx": None, "ft": None, "accs": None, "t": 0.0, "v": None, "err_t": 0.0}
-_PREV = {"day": None, "map": {}, "fail": {}}
+_ST = {"t": 0.0, "v": None}
 
 
 def settings():
-    try:
-        d = json.loads((BASE / "设置.json").read_text(encoding="utf-8"))
-    except Exception:
-        d = {}
+    d = osutil.load_cfg()
     s = dict(DEFAULT)
     s.update({k: v for k, v in (d.get("滚仓") or {}).items() if k in DEFAULT and v is not None})
     return s, d
 
 
-def _num(x):
-    import osutil
-    return osutil.num(x)
-
-
-def _ctx(cfg):
-    if _ST["ctx"] is not None:
-        return _ST["ft"], _ST["ctx"], _ST["accs"]
-    if time.time() - _ST["err_t"] < 20:
-        return None, None, "OpenD 刚才连不上，20 秒后再试"
-    import journal
-    con = journal.connect()
-    try:
-        ft, ctx, accs = journal.open_trade_ctx(cfg, lambda *a: None, con)
-    finally:
-        con.close()
-    if ctx is None:
-        _ST["err_t"] = time.time()
-        return None, None, str(accs)
-    _ST.update(ctx=ctx, ft=ft, accs=accs)
-    return ft, ctx, accs
-
-
-def _reset():
-    try:
-        if _ST["ctx"] is not None:
-            _ST["ctx"].close()
-    except Exception:
-        pass
-    _ST.update(ctx=None, ft=None, accs=None)
-
-
-def fetch(cfg):
-    """返回 (positions, deals) 或抛错。"""
-    ft, ctx, accs = _ctx(cfg)
-    if ctx is None:
-        raise RuntimeError(accs)
-    pos, deals = [], []
-    for acc in accs:
-        ret, d = ctx.position_list_query(trd_env=ft.TrdEnv.REAL, acc_id=int(acc), refresh_cache=True)
-        if ret != ft.RET_OK:
-            raise RuntimeError(f"读持仓失败：{d}")
-        for _, r in d.iterrows():
-            code = str(r.get("code", ""))
-            if not code.startswith("US."):
-                continue
-            cost = _num(r.get("average_cost")) or _num(r.get("cost_price"))
-            pos.append(dict(code=code, name=str(r.get("stock_name", "")), qty=_num(r.get("qty")), cost=cost,
-                            now=_num(r.get("nominal_price")), pl=_num(r.get("pl_val")),
-                            today_pl_val=_num(r.get("today_pl_val")), side=str(r.get("position_side", "LONG"))))
-        ret, d = ctx.deal_list_query(trd_env=ft.TrdEnv.REAL, acc_id=int(acc), refresh_cache=True)
-        if ret == ft.RET_OK:
-            for _, r in d.iterrows():
-                code = str(r.get("code", ""))
-                if code.startswith("US.") and "CANCEL" not in str(r.get("status", "")).upper():
-                    deals.append(dict(code=code, side=str(r["trd_side"]), qty=_num(r["qty"]), price=_num(r["price"]),
-                                      order_id=str(r.get("order_id") or ""), t=str(r.get("create_time") or "")))
-    return pos, deals
-
-
-def _is_buy(side):
-    return str(side).upper() in ("BUY", "BUY_BACK")
-
-
-def rounds(deals):
-    """今天的成交 → (每只现在这一轮的开仓时间 {code: 'HH:MM'}, 今天平掉的每一笔 [(平仓时间, code, 盈亏)])。
-    昨天就持有的（今天先卖）算不出盈亏，跳过。"""
-    import journal
+def rounds(deals, start=None):
+    """今天的成交 → (每只现在这一轮的开仓时间 {code: 时间}, 今天平掉的每一笔 [(平仓时间, code, 盈亏)])。
+    start = 开盘前的持仓（journal.start_positions）：昨天就持有的那一轮不知道成本，盈亏算不出，跳过。"""
+    start = start or {}
     by = {}
-    for d in sorted(deals, key=lambda x: x["t"]):
+    for d in sorted(deals, key=lambda x: str(x["time"])):
         by.setdefault(d["code"], []).append(d)
-    start, closed = {}, []
+    since, closed = {}, []
     for code, ds in by.items():
         mult = journal.parse(code)["mult"]
-        q, cash, st, broken = 0.0, 0.0, None, False
+        q = float(start.get(code, 0.0))
+        cash, st, broken = 0.0, None, abs(q) > 1e-9
         for d in ds:
-            sgn = 1 if _is_buy(d["side"]) else -1
-            if q == 0:
-                st, cash, broken = d["t"], 0.0, sgn < 0
+            sgn = journal.side_sign(d["side"])
+            if abs(q) < 1e-9:
+                st, cash, broken = d["time"], 0.0, False
             q += sgn * d["qty"]
             cash -= sgn * d["qty"] * d["price"] * mult
             if abs(q) < 1e-9:
                 if not broken:
-                    closed.append((d["t"], code, cash))
+                    closed.append((d["time"], code, cash))
                 q, st = 0.0, None
-        if st and q > 0 and not broken:
-            start[code] = st
+        if st and not broken:
+            since[code] = st
     closed.sort()
-    return start, closed
+    return since, closed
 
 
 def _hhmm(ts):
@@ -163,8 +95,7 @@ def vwap_side(bars, call):
         return 0, None, None
 
 
-def judge(p, s, now, start, bars_fn, plan_dirs):
-    import journal
+def judge(p, s, now, since, bars_fn, plan_dirs):
     info = journal.parse(p["code"])
     und = info["underlying"]
     is_call = info["opt_type"] != "PUT"
@@ -179,7 +110,7 @@ def judge(p, s, now, start, bars_fn, plan_dirs):
         risk = 1.0
         stop = cost - risk if p["qty"] > 0 else cost + risk
         R = ((px - cost) if p["qty"] > 0 else (cost - px)) / risk
-    st_ts = start.get(p["code"])
+    st_ts = since.get(p["code"])
     held = _minutes_since(st_ts, now) if st_ts else None
     if held is not None and held < 0:
         held = None
@@ -214,9 +145,6 @@ def judge(p, s, now, start, bars_fn, plan_dirs):
                 und_px=upx, und_vwap=None if uvw is None else round(uvw, 2), vwap_ok=vs)
 
 
-from osutil import SCHEME_NAMES  # noqa: E402
-
-
 def plan_chips(plan, day):
     """作战面板上的纪律：只显示今天（交易日）的纪律设置。美东 16:00 以后交易日换成下一天，上一天的纪律自动清空。"""
     if not plan:
@@ -237,7 +165,7 @@ def plan_chips(plan, day):
     if lim.get("最晚开仓"):
         out.append(f"{lim['最晚开仓']} 后不开新仓")
     if pos.get("方案"):
-        out.append("仓位：" + SCHEME_NAMES.get(pos["方案"], pos["方案"]))
+        out.append("仓位：" + osutil.SCHEME_NAMES.get(pos["方案"], pos["方案"]))
     if brk.get("连亏停手"):
         out.append(f"连亏 {brk['连亏停手']} 笔停手")
     if brk.get("回吐停手_美元"):
@@ -265,45 +193,15 @@ def snapshot(bars_fn=None, max_age=5):
         s, cfg = settings()
         now = dt.datetime.now(ET)
         out = dict(ok=False, at=now.strftime("%H:%M:%S"), err="", total=None, positions=[], alerts=[], streak=0, closed=[])
+        import risk
         try:
-            pos, deals = fetch(cfg)
+            pos, deals = risk.fetch_today(cfg)
         except Exception as e:
-            _reset()
             out["err"] = str(e)[:200]
             _ST.update(t=time.time(), v=out)
             return out
-        import risk
-        pos_in = [dict(code=p["code"], qty=p["qty"], today_pl_val=p["today_pl_val"]) for p in pos]
-        if _PREV["day"] != now.date():
-            _PREV.update(day=now.date(), map={}, fail={})
-        res = risk.compute(pos_in, deals, _PREV["map"])
-        now_t = time.time()
-        need = [c for c in res["missing"] if c not in _PREV["map"] and now_t - _PREV["fail"].get(c, 0.0) >= 60]
-        if need:
-            got = set()
-            try:
-                import stocks
-                mm = stocks.Moomoo(cfg.get("moomoo") or {}, lambda *a, **k: None)
-                if mm.ok:
-                    try:
-                        ret, d = mm.ctx.get_market_snapshot(need)
-                        if ret == mm.ft.RET_OK:
-                            for _, r in d.iterrows():
-                                code_ = str(r["code"])
-                                v = _num(r.get("prev_close_price"))
-                                if v > 0:
-                                    _PREV["map"][code_] = v
-                                    _PREV["fail"].pop(code_, None)
-                                    got.add(code_)
-                    finally:
-                        mm.close()
-            except Exception:
-                pass
-            for c in need:
-                if c not in got:
-                    _PREV["fail"][c] = now_t
-            res = risk.compute(pos_in, deals, _PREV["map"])
-        start, closed = rounds(deals)
+        res = risk.pnl(cfg, pos, deals)
+        since, closed = rounds(deals, journal.start_positions(pos, deals))
         streak = 0
         for _, _, pl in reversed(closed):
             if pl < 0:
@@ -316,7 +214,7 @@ def snapshot(bars_fn=None, max_age=5):
         pos_cfg = (plan or {}).get("仓位") or {}
         s = dict(s, 试仓规则=(pos_cfg.get("方案") == "roll"))
         held = [p for p in pos if abs(p["qty"]) > 0]
-        rows = [judge(p, s, now, start, bars_fn, dirs) for p in held]
+        rows = [judge(p, s, now, since, bars_fn, dirs) for p in held]
         order = {"stop": 0, "warn": 1, "good": 2, "info": 3}
         rows.sort(key=lambda r: (order.get(r["lvl"], 9), r["R"]))
         al = []

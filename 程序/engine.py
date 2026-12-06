@@ -66,10 +66,7 @@ WEIGHTS = np.array([1.5, 1.0, 1.0, 0.7, 0.7, 0.7, 0.5, 0.5, 1.0, 0.7])
 def settings(cfg=None):
     s = dict(DEFAULT)
     if cfg is None:
-        try:
-            cfg = json.loads((BASE / "设置.json").read_text(encoding="utf-8"))
-        except Exception:
-            cfg = {}
+        cfg = osutil.load_cfg()
     s.update(cfg.get("盘感引擎") or {})
     return s
 
@@ -354,11 +351,6 @@ def lean(st, s):
 
 
 # ================================================================ 今天的数据
-def _hm(x):
-    import osutil
-    return osutil.hm_to_min(x)
-
-
 def _ref_for(code, day):
     import c2
     return c2.daily_atr(code, str(day)), c2.prev_close(code, str(day))
@@ -386,7 +378,7 @@ def load_bars(code, date=None, time_=None):
             return None, f"{code} 今天还没有 K 线"
         day = b.index[0].normalize()
     if time_:
-        b = b[b.index <= day + pd.Timedelta(minutes=_hm(time_))]
+        b = b[b.index <= day + pd.Timedelta(minutes=osutil.hm_to_min(time_))]
     return b, day
 
 
@@ -504,7 +496,7 @@ def decide(code, f, st, ctx, s, cfg, now_min):
     blocks = []
     if not in_zone(570 + f["n_live"], zs):
         blocks.append(f"现在不在 Kill Zone（{'、'.join(zone_name(z) for z in zs)}）")
-    if lim.get("最晚开仓") and now_min > _hm(lim["最晚开仓"]):
+    if lim.get("最晚开仓") and now_min > osutil.hm_to_min(lim["最晚开仓"]):
         blocks.append(f"已过今天的最晚开仓时间 {lim['最晚开仓']}")
     if g:
         if g.get("max") and g.get("opens") is not None and int(g["opens"]) >= int(g["max"]):
@@ -536,10 +528,7 @@ def decide(code, f, st, ctx, s, cfg, now_min):
 def judge(code, date=None, time_=None, cfg=None, log_call=True, out_dir=None):
     code = code.upper().strip()
     if cfg is None:
-        try:
-            cfg = json.loads((BASE / "设置.json").read_text(encoding="utf-8"))
-        except Exception:
-            cfg = {}
+        cfg = osutil.load_cfg()
     s = settings(cfg)
     obj = load_cache(log=None)
     R = obj["rows"]
@@ -697,7 +686,7 @@ def validation_text(V, s, test_days):
     brier = float(((V["wl"] - V["win_l"].astype(float)) ** 2).mean())
     brier0 = float(((V["wl_base"] - V["win_l"].astype(float)) ** 2).mean())
     V["bucket"] = pd.qcut(V["pl"] - V["ps"], 5, labels=False, duplicates="drop")
-    L = [f"# 盘感引擎体检（走前验证）", "",
+    L = ["# 盘感引擎体检（走前验证）", "",
          f"测试区间：{pd.Timestamp(test_days[0]):%Y-%m-%d} ~ {pd.Timestamp(test_days[-1]):%Y-%m-%d}，"
          f"{V['date'].nunique()} 个交易日，{len(V)} 个随机抽的「股票 × Kill Zone 时刻」。每个都只用当天之前的历史算结论。",
          f"衡量尺子：下一根开盘进场，止损 {s['止损_ATR']} 倍 ATR，目标 {s['目标_R']}R，已扣成本 {cost}R。", "",
@@ -783,7 +772,7 @@ def kz_markdown(codes, lookback=60, cfg=None):
         head += [f"KZ{k + 1} 振幅", f"KZ{k + 1} 出高/低点"]
         head += ["KZ1 后延续"] if k == 0 else [f"KZ{k + 1} 与 KZ1 同向"]
     head += ["全天振幅", "昨天 " + " / ".join(f"KZ{k + 1}" for k in range(len(zs))), "昨天高 / 低点时间"]
-    L = [f"Kill Zone：" + "；".join(f"KZ{k + 1} = {nm}" for k, nm in enumerate(names)) + f"（美东）。统计最近 {lookback} 个交易日，单位：倍日线 ATR。", "",
+    L = ["Kill Zone：" + "；".join(f"KZ{k + 1} = {nm}" for k, nm in enumerate(names)) + f"（美东）。统计最近 {lookback} 个交易日，单位：倍日线 ATR。", "",
          "| " + " | ".join(head) + " |", "| " + " | ".join("---" for _ in head) + " |"]
     for _, r in df.sort_values("code").iterrows():
         cells = [r["code"], str(r["N"]), _p(r["c1_hold"])]

@@ -136,8 +136,7 @@ STATE = {}
 
 def write_status(day, note=""):
     try:
-        STATUS.write_text(json.dumps(dict(date=str(day), at=f"{et_now():%H:%M}", note=note, codes=STATE),
-                                     ensure_ascii=False), encoding="utf-8")
+        osutil.save_json(STATUS, dict(date=str(day), at=f"{et_now():%H:%M}", note=note, codes=STATE))
     except Exception:
         pass
 
@@ -316,7 +315,6 @@ class _RoundFeed:
 def scan_once(cfg, feed, codes, now, atr, pcs=None):
     day = now.date()
     s = c2.settings(cfg)
-    qqq = {}
     c1dirs = {}
     rfeed = _RoundFeed(feed)
     try:
@@ -340,9 +338,6 @@ def scan_once(cfg, feed, codes, now, atr, pcs=None):
         item.update(phase=st["phase"], dir=st.get("dir"), reason=(st.get("reasons") or [""])[0] + (
                         f"　｜ 个人策略 A（爆发） {item['b']['t']}：前高 {item['b']['target']:.2f}" if item.get("b") else ""),
                     entry=st.get("entry"), stop=st.get("stop"), target=st.get("target"), t=f"{now:%H:%M}")
-        if code == "QQQ":
-            qqq = dict(phase=st["phase"], dir=st.get("dir"), vwap=st.get("vwap"),
-                       above=bool(len(b)) and st.get("vwap") is not None and float(b["close"].iloc[-1]) > st["vwap"])
         if st["phase"] != prev and st["phase"] not in ("等信号",):
             record(day, code, st)
             log(f"{code} → {st['phase']}：{item['reason']}")
@@ -389,7 +384,6 @@ def evaluate_today(cfg, feed, day):
 def refresh_backtest(cfg):
     """用历史 1 分钟K重算一次这个打法的回测（每天收盘后），给控制台和 AI 引用。"""
     try:
-        import history
         df = c2.backtest(None, cfg=cfg)                 # 历史库里有 1 分钟K的全部股票
         by = {}
         for code, g in df.groupby("code") if len(df) else []:

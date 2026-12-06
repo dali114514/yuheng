@@ -16,6 +16,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import osutil
 
 HERE = Path(__file__).resolve().parent
 BASE = HERE.parent
@@ -685,7 +686,7 @@ if __name__ == "__main__":
     import sys
     sys.path.insert(0, str(HERE))
     if "--build" in sys.argv:
-        cfg = json.loads((BASE / "设置.json").read_text(encoding="utf-8"))
+        cfg = osutil.load_cfg()
         build_stats(cfg=cfg)
     else:
         print("用法：python 程序/patterns.py --build   （用历史 1 分钟K重算形态概率）")

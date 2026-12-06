@@ -90,13 +90,12 @@ def load_plan(day=None):
         d = json.loads(p.read_text(encoding="utf-8"))
     except Exception:
         return None
-    d.setdefault("限制", {})
     lim = dict(TEMPLATE["限制"])
-    lim.update(d["限制"] or {})
+    lim.update(d.get("限制") or {})
     d["限制"] = lim
-    d.setdefault("观察名单", [])
-    d.setdefault("提醒", [])
-    d.setdefault("仓位", json.loads(json.dumps(TEMPLATE["仓位"])))
+    d["观察名单"] = d.get("观察名单") or []           # 写成 null 也当空（setdefault 不会替换已有的 null）
+    d["提醒"] = d.get("提醒") or []
+    d["仓位"] = d.get("仓位") or json.loads(json.dumps(TEMPLATE["仓位"]))
     for w in d["观察名单"]:
         w["代码"] = str(w.get("代码") or "").upper().strip()
     return d

@@ -34,12 +34,6 @@ REPORT_DIR = BASE / "报告"
 CONFIG = BASE / "设置.json"
 PY = sys.executable
 PORT = 8760
-ET = None
-try:
-    from zoneinfo import ZoneInfo
-    ET = ZoneInfo("America/New_York")
-except Exception:
-    pass
 
 
 et_now = osutil.et_now
@@ -349,7 +343,7 @@ def open_trainer():
         log("盘感训练程序已更新，重启它")
         kill_all("trainer.py")
     if not find_procs("trainer.py"):
-        p = subprocess.Popen(ARCH + [PY, str(HERE / "trainer.py"), "--no-browser"], cwd=str(BASE),
+        subprocess.Popen(ARCH + [PY, str(HERE / "trainer.py"), "--no-browser"], cwd=str(BASE),
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=dict(os.environ, **CHILD_ENV), **osutil.detach_kwargs())
         time.sleep(1.5)
     open_url("http://127.0.0.1:8765/")
@@ -546,8 +540,6 @@ class H(BaseHTTPRequestHandler):
         except Exception as e:
             log("网页出错：" + traceback.format_exc())
             self._send(500, {"error": f"{type(e).__name__}: {e}"})
-
-
 
 
 def clean_start():

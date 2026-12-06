@@ -17,14 +17,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 BASE = HERE.parent
 sys.path.insert(0, str(HERE))
+import osutil  # noqa: E402
 ILIB = HERE / "data" / "日内策略库"
 GAP_NAMES = {"big_down": "大幅低开", "down": "低开", "flat": "平开", "up": "高开", "big_up": "大幅高开"}
 _CACHE = {"t": 0.0, "v": None}
-
-
-def _gap_class(g):
-    import intraday
-    return intraday.gap_class(g)
 
 
 def _load(name):
@@ -51,7 +47,6 @@ def _dollar_volume(codes):
 
 
 def _market_state():
-    import osutil
     import today
     n = osutil.et_now()
     m = n.hour * 60 + n.minute
@@ -68,16 +63,14 @@ def _market_state():
 def build(live=True, max_age=60):
     if _CACHE["v"] is not None and time.time() - _CACHE["t"] < max_age:
         return _CACHE["v"]
+    import intraday
     import today
     pm = _load("premarket.json")
     if not pm:
         return {"missing": True, "msg": "还没有形态统计：控制台工具「日内策略库重算」跑一次（约 2 分钟）"}
     sz = _load("sizing.json") or {}
     cfg = {}
-    try:
-        cfg = json.loads((BASE / "设置.json").read_text(encoding="utf-8"))
-    except Exception:
-        pass
+    cfg = osutil.load_cfg()
     day = today.session_day()
     pb = {}
     try:
@@ -131,7 +124,7 @@ def build(live=True, max_age=60):
         chg = (px / prev - 1) * 100 if (px and prev) else None
         atr = s.get("atr") or None
         gap = ((px - prev) / atr) if (px and prev and atr) else None
-        gcls = _gap_class(gap) if gap is not None else ((pb.get(c) or {}).get("gap_now_class") or "flat")
+        gcls = intraday.gap_class(gap) if gap is not None else ((pb.get(c) or {}).get("gap_now_class") or "flat")
         probs = (s["probs"].get(gcls) or {}).get("p") or {}
         n_days = (s["probs"].get(gcls) or {}).get("n")
         per_dt = []

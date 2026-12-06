@@ -138,14 +138,8 @@ def walk(o, h, l, c, k0, e, stop, tgt, end):
 
 
 def opt_ret(tmin, e, x, px_in, px_out, d, iv):
-    T0 = (intraday.DTE_TRADING * 390 + 16 * 60 - tmin[e] + 1) / intraday.YEAR_MIN
-    T1 = T0 - (tmin[x] - tmin[e] + 1) / intraday.YEAR_MIN
-    p0, _ = intraday.bs(px_in, px_in, T0, iv, d == 1)
-    p1, _ = intraday.bs(px_out, px_in, T1, iv, d == 1)
-    p0, p1 = float(p0), float(p1)
-    if p0 <= 0:
-        return np.nan
-    return p1 * (1 - intraday.HALF_SPREAD) / (p0 * (1 + intraday.HALF_SPREAD)) - 1
+    r = intraday.opt_ret(tmin, e, x, px_in, px_out, d, iv)[0]          # 公式在 intraday.opt_ret
+    return np.nan if r is None else float(r)
 
 
 def run_dir(df, dinfo, d, tf, rng):

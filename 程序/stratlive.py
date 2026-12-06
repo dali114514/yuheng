@@ -19,6 +19,7 @@ import pandas as pd
 HERE = Path(__file__).resolve().parent
 BASE = HERE.parent
 sys.path.insert(0, str(HERE))
+import osutil  # noqa: E402
 import intraday as I  # noqa: E402
 
 DEFAULT = {"模式": "提醒", "入场提醒有效_分钟": 2,
@@ -31,10 +32,7 @@ _ROWS = {}
 
 def settings(cfg=None):
     if cfg is None:
-        try:
-            cfg = json.loads((BASE / "设置.json").read_text(encoding="utf-8"))
-        except Exception:
-            cfg = {}
+        cfg = osutil.load_cfg()
     s = dict(DEFAULT)
     s.update(cfg.get("策略提醒") or {})
     return s
@@ -48,7 +46,6 @@ def names():
 # ================================================================ 前一天的日线数据（ATR、昨收、昨高低、波动率）
 
 def _expected_prev(day):
-    import osutil
     d = pd.Timestamp(day) - pd.Timedelta(days=1)
     for _ in range(14):
         if osutil.is_trading_day(d.date()):
@@ -190,7 +187,7 @@ def opt_at(leg, dS):
 
 def model_leg(px, iv, d, tmin_e):
     """没有实时期权时，用模型算平值、约 3 天到期的期权价、Delta、Gamma。"""
-    T = (I.DTE_TRADING * 390 + 16 * 60 - tmin_e + 1) / I.YEAR_MIN
+    T = I.years_left(tmin_e)
     p, dl = I.bs(px, px, T, iv, d == 1)
     h = px * 0.001
     p_up, _ = I.bs(px + h, px, T, iv, d == 1)
@@ -224,7 +221,7 @@ def evaluate(code, bars, qbars, row, item, day, pos_cfg=None, cap=4, opt=None, p
     if row.get("stale"):
         out["warn"] = f"K 线库里最近的日线是 {row['last_day']}，缺了前一个交易日：昨收、ATR、开盘类型可能不准（先回填 K 线）"
     gap = (o[0] - row["pc"]) / row["atr_prev"]
-    gcls = I._gap_class(gap)
+    gcls = I.gap_class(gap)
     out["gap"] = dict(cls=gcls, name=dict(I.GAPS)[gcls], val=round(float(gap), 2))
     ch = choices(item, gcls, day, pb)
     sn, tn, gn = names()
@@ -243,7 +240,7 @@ def evaluate(code, bars, qbars, row, item, day, pos_cfg=None, cap=4, opt=None, p
     atr, iv = float(row["atr_prev"]), float(row["iv"])
     sigs = I.signals(bx, row, qbars, c2s)
     n = len(bars)
-    vw = I._vwap(h, l, c, v)
+    vw = c2.vwap(h, l, c, v)
     tmin = bars.index.hour.values * 60 + bars.index.minute.values
     for d, x in ch.items():
         mine = [s for s in sigs if s[0] == x["sid"] and s[2] == d and s[1] < n]
@@ -342,7 +339,7 @@ def manage(scheme, bars, vw, tmin, e, k_end, d, px, sp, iv, prem_x, stop, n0=1, 
     ev = []
     if scheme not in ("pyramid", "scale", "roll") or k_end <= e or (scheme == "pyramid" and cap < 2) or (scheme == "scale" and n0 < 2):
         return ev
-    T0 = (I.DTE_TRADING * 390 + 16 * 60 - tmin[e] + 1) / I.YEAR_MIN
+    T0 = I.years_left(tmin[e])
     Tx = T0 - (tmin[e:k_end + 1] - tmin[e] + 1) / I.YEAR_MIN
     call = d == 1
     p0 = float(I.bs(px, px, T0, iv, call)[0])

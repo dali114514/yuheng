@@ -55,11 +55,6 @@ def save_sent(day, keys):
         pass
 
 
-def notify(title, text, critical):
-    import guard
-    guard.popup(title, text, critical)
-
-
 def journal_line(day, line):
     try:
         import today
@@ -74,8 +69,8 @@ def journal_line(day, line):
 
 def write_status(day, res, note=""):
     try:
-        STATUS.write_text(json.dumps(dict(date=str(day), at=f"{et_now():%H:%M}", note=note, stocks=res), ensure_ascii=False,
-                                     default=lambda x: float(x) if hasattr(x, "__float__") else str(x)), encoding="utf-8")
+        osutil.save_json(STATUS, dict(date=str(day), at=f"{et_now():%H:%M}", note=note, stocks=res),
+                         default=lambda x: float(x) if hasattr(x, "__float__") else str(x))
         L = [f"# 策略提醒 · {day} {et_now():%H:%M} 美东", ""]
         if note:
             L += [note, ""]
@@ -151,7 +146,7 @@ def scan_once(feed, day, now, sent, popups_on):
         journal_line(day, f"- {ev['t']} [{ev['kind']}] {text.replace(chr(10), '；')}" + ("" if fresh else "（补记，没弹窗）"))
         log(f"{code} {ev['kind']}：{text.splitlines()[0]}")
         if fresh and popups_on and locked:
-            notify(f"策略提醒 · {ev['kind']}" + (f" · {code}" if code != "—" else ""), text, ev["kind"] in POPUP_KINDS)
+            osutil.popup(f"策略提醒 · {ev['kind']}" + (f" · {code}" if code != "—" else ""), text, ev["kind"] in POPUP_KINDS)
     save_sent(day, sent)
     note = "" if locked else "纪律设置还是草稿：只显示，不弹窗（锁定后才弹）"
     if brk:

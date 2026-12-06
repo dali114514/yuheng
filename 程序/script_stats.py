@@ -65,7 +65,6 @@ def run_code(code):
             continue
         o, h, l, c = (b[x].values.astype(float) for x in ("open", "high", "low", "close"))
         v = b.volume.values.astype(float)
-        t = np.asarray(b.index.hour * 60 + b.index.minute)
         A = atr.get(day)
         if prev is not None and A == A and A > 0:
             P = prev

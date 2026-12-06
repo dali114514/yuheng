@@ -196,7 +196,7 @@ def _p(s):
 
 
 def report(all_res, path):
-    L = [f"# 宏观数据公布日回测（CPI / 非农 / 议息）", "",
+    L = ["# 宏观数据公布日回测（CPI / 非农 / 议息）", "",
          f"玉衡 {VER} · {dt.date.today()} · `程序/macro_bt.py` · 日期来自 bls.gov / federalreserve.gov（`程序/data/macro_events.json`）", "",
          "单位：倍日线 ATR（前 14 天平均日内区间）。t 是均值除以标准误，|t| 小于 2 当作看不出差别。",
          "普通日子 = 不是 CPI / 非农 / 议息当天，也不是它们的后一天。没有「市场预期值」数据，所以测不了「比预期好还是差」。", ""]

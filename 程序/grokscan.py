@@ -12,8 +12,8 @@ import datetime as dt
 import json
 import re
 import sys
+import threading
 import time
-import urllib.request
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -61,7 +61,6 @@ DEFAULT = {
     "识别图片": True,
 }
 PRICE = {"in": 2.0 / 1e6, "out": 6.0 / 1e6, "post": 5.0 / 1000}   # 第三方整理价格，以 docs.x.ai 为准
-
 
 
 def settings(cfg):
@@ -123,8 +122,7 @@ def _local(t):
 
 
 # ================================================================ Grok 调用
-import threading as _th
-_GATE = _th.BoundedSemaphore(3)          # 整个程序同一时间最多 3 个 Grok 请求
+_GATE = threading.BoundedSemaphore(3)          # 整个程序同一时间最多 3 个 Grok 请求
 
 
 def _post(s, body, timeout=360, tries=4):

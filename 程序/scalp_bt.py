@@ -94,7 +94,7 @@ def scalp_exits(o, h, l, c, e, d, atr):
 
 
 def opt_returns(tmin, e, xs, px_in, px_outs, d, iv, spread, fee_frac):
-    T0 = (I.DTE_TRADING * 390 + 16 * 60 - tmin[e] + 1) / I.YEAR_MIN
+    T0 = I.years_left(tmin[e])
     T1 = T0 - (tmin[xs] - tmin[e] + 1) / I.YEAR_MIN
     p0, _ = I.bs(px_in, px_in, T0, iv, d == 1)
     p1, _ = I.bs(np.asarray(px_outs), px_in, T1, iv, d == 1)

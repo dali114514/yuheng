@@ -12,6 +12,7 @@
 import datetime as dt
 import time
 from pathlib import Path
+import osutil
 
 HERE = Path(__file__).resolve().parent
 BASE = HERE.parent
@@ -203,10 +204,9 @@ def capital_md(mm, codes, out=None):
 
 
 if __name__ == "__main__":
-    import json
     import sys
     sys.path.insert(0, str(HERE))
-    cfg = json.loads((BASE / "设置.json").read_text(encoding="utf-8"))
+    cfg = osutil.load_cfg()
     codes = [x.upper() for x in sys.argv[1:]] or ["QQQ", "NVDA"]
     import today
     q, _ = today.premarket_quotes(cfg)                 # 只显示，不覆盖今天的 期权墙.md

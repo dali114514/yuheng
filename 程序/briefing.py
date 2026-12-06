@@ -369,9 +369,9 @@ def build(cfg, log=lambda *a: None):
             log(f"自选股失败：{e!r}")
             watch, quotes, extras, src = [], {}, {}, "—"
         try:
-            env, A = f_macro.result()
+            env, _ = f_macro.result()
         except Exception as e:
-            env, A = None, None
+            env = None
             log(f"宏观框架失败：{e!r}")
     try:
         by_stock, macro = flash(watch)
@@ -379,7 +379,6 @@ def build(cfg, log=lambda *a: None):
     except Exception as e:
         by_stock, macro, flash_err = {}, [], type(e).__name__
 
-    names = {w["code"]: w["name"] for w in watch}
     today = now.astimezone(ET).date()
 
     # ---- 每只股票：涨跌 + 消息 + 财报

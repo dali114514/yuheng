@@ -26,6 +26,7 @@ from zoneinfo import ZoneInfo
 HERE = Path(__file__).resolve().parent
 BASE = HERE.parent
 sys.path.insert(0, str(HERE))
+import osutil  # noqa: E402
 ET = ZoneInfo("America/New_York")
 INDEX = BASE / "数据" / "冷数据" / "信息面" / ".index"
 TRADING_DB = HERE / "data" / "trading.db"
@@ -49,17 +50,13 @@ MANUAL_DATA = ["利好", "利空", "中性", "不清楚"]
 
 def settings(cfg=None):
     if cfg is None:
-        try:
-            cfg = json.loads((BASE / "设置.json").read_text(encoding="utf-8"))
-        except Exception:
-            cfg = {}
+        cfg = osutil.load_cfg()
     s = dict(DEFAULTS)
     s.update({k: v for k, v in (cfg.get("打分卡") or {}).items() if k in DEFAULTS and v})
     return s
 
 
 def et_now():
-    import osutil
     return osutil.et_now()
 
 
@@ -71,7 +68,6 @@ def folder(day, make=True):
 
 
 def prev_weekday(d):
-    import osutil
     d = d - dt.timedelta(days=1)
     for _ in range(14):
         if osutil.is_trading_day(d):
@@ -330,7 +326,6 @@ def trades():
     import pandas as pd
     if not TRADING_DB.exists():
         return pd.DataFrame()
-    import osutil
     con = osutil.db_ro(TRADING_DB)
     try:
         return pd.read_sql_query("SELECT trade_id, date, underlying, direction, open_ts, qty, pnl, tag FROM trades WHERE close_ts IS NOT NULL AND pnl IS NOT NULL", con)
@@ -441,7 +436,7 @@ if __name__ == "__main__":
     elif "--tag" in sys.argv:
         import today
         import news
-        cfg = json.loads((BASE / "设置.json").read_text(encoding="utf-8"))
+        cfg = osutil.load_cfg()
         day = today.session_day()
         codes = [w["code"] for w in news.research(cfg)]
         tags, macro = tag_news(day, codes, cfg)

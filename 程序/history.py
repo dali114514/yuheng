@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 import pandas as pd
+import osutil
 
 HERE = Path(__file__).resolve().parent
 DB_PATH = HERE / "data" / "history.db"
@@ -26,12 +27,7 @@ BACKFILL_DAYS = {"1m": 365, "5m": 365, "1d": 3650}
 
 
 def big_list():
-    import json
-    try:
-        d = json.loads((HERE.parent / "设置.json").read_text(encoding="utf-8"))
-        lst = (d.get("盘感训练") or {}).get("大盘股名单")
-    except Exception:
-        lst = None
+    lst = (osutil.load_cfg().get("盘感训练") or {}).get("大盘股名单")
     return {str(c).strip().upper() for c in (lst or ["AAPL", "MSFT", "NVDA", "GOOGL", "GOOG", "AMZN", "META", "AVGO",
                                                      "TSLA", "AMD", "NFLX", "MU", "ARM", "INTC", "KO", "QQQ", "SPY"])}
 
@@ -62,7 +58,6 @@ def load(code, freq, start=None, end=None, path=None):
     p = Path(path) if path else DB_PATH
     if not p.exists():
         return pd.DataFrame(columns=["open", "high", "low", "close", "volume"], index=pd.DatetimeIndex([], name="ts"))
-    import osutil
     con = osutil.db_ro(p, timeout=20)
     try:
         q, a = f"SELECT ts, open, high, low, close, volume FROM {TABLES[freq]} WHERE code = ?", [code]

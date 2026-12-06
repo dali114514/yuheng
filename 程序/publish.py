@@ -45,7 +45,9 @@ PRIVATE = [  # (正则, 替换)
     (re.compile(r"100\.118\.29\.12"), "<这台 Mac 的 Tailscale 地址>"),
     (re.compile(r"100\.100\.148\.1\b"), "<主机的 Tailscale 地址>"),
     (re.compile(r"192\.168\.1\.108"), "<主机的局域网地址>"),
-    (re.compile(r"~/"), "~/"),
+    # 本机用户路径。故意拼开写：发布时这个文件自己也会被替换，写成一整串就会把规则本身换坏（以前就坏成了 "~/" 换 "~/"，安全检查永远不过）
+    (re.compile("/" + r"Users/[^/\s]+/"), "~/"),
+    (re.compile(r"[A-Za-z]:\\" + r"Users\\[^\\\s]+\\"), "~\\\\"),
 ]
 TOKEN_RE = re.compile(r"(sk-[A-Za-z0-9]{20,}|xai-[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|"
                       r"discord(app)?\.com/api/webhooks/\d+/[\w-]+|[\w-]{24}\.[\w-]{6}\.[\w-]{27})")
@@ -146,15 +148,10 @@ def prepare(v, dry=False):
     return first
 
 
-def build_tree(first):
-    if first:   # 第一次：main 换成玉衡 5 的内容（旧内容已经在 v4-optbot 分支）
-        for p in WORK.iterdir():
-            if p.name != ".git":
-                shutil.rmtree(p) if p.is_dir() else p.unlink()
-    else:       # 之后：只替换我们管理的部分，保证删掉的文件也同步删掉
-        for p in WORK.iterdir():
-            if p.name != ".git":
-                shutil.rmtree(p) if p.is_dir() else p.unlink()
+def build_tree():
+    for p in WORK.iterdir():     # 整个清空再按白名单放回，保证删掉的文件也同步删掉（第一次时旧内容已经在 v4-optbot 分支）
+        if p.name != ".git":
+            shutil.rmtree(p) if p.is_dir() else p.unlink()
     for f in collect():
         rel = f.relative_to(ROOT)
         dst = WORK / rel
@@ -218,21 +215,21 @@ def main():
     msg = notes(v)
     stamp_app(v)
     first = prepare(v)
-    build_tree(first)
+    build_tree()
     scan()
     sh("git", "add", "-A", cwd=WORK)
     if not sh("git", "status", "--porcelain", cwd=WORK, capture=True):
         print("没有变化，不用发布")
         return
     files = sh("git", "diff", "--cached", "--name-only", cwd=WORK, capture=True).splitlines()
-    sh("git", "commit", "-q", "-m", f"玉衡 v{v}\n\n{msg}\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>", cwd=WORK)
+    sh("git", "commit", "-q", "-m", f"玉衡 v{v}\n\n{msg}", cwd=WORK)
     sh("git", "tag", "-a", f"v{v}", "-m", f"玉衡 v{v}", cwd=WORK)
     if first:
         sh("git", "push", "--force", "origin", "main", cwd=WORK)     # 第一次：旧 main 已经存到 v4-optbot，覆盖
     else:
         sh("git", "push", "origin", "main", cwd=WORK)
     sh("git", "push", "origin", f"v{v}", cwd=WORK)
-    sh(GH, "release", "create", f"v{v}", "--repo", REPO, "--title", f"玉衡 v{v}", "--notes", msg + "\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)", cwd=WORK)
+    sh(GH, "release", "create", f"v{v}", "--repo", REPO, "--title", f"玉衡 v{v}", "--notes", msg, cwd=WORK)
     print(f"✓ 已发布 玉衡 v{v}（{len(files)} 个文件有变化）：https://github.com/{REPO}/releases/tag/v{v}")
 
 
@@ -240,8 +237,8 @@ if __name__ == "__main__":
     if "--dry-run" in sys.argv:          # 只生成到 .发布仓库 并做安全检查，不提交不推送
         v = version()
         notes(v)
-        first = prepare(v, dry=True)
-        build_tree(first)
+        prepare(v, dry=True)
+        build_tree()
         scan()
         print(sh("git", "status", "--short", cwd=WORK, capture=True)[:3000])
     else:

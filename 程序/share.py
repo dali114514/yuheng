@@ -44,7 +44,6 @@ DEFAULT = {
 }
 
 
-
 def settings(cfg):
     s = dict(DEFAULT)
     s.update(cfg.get("网站分享") or {})
@@ -377,7 +376,7 @@ def test():
         return
     print(f"用最新一份报告测试：{reports[-1].name}")
     try:
-        key = build_site(reports[-1], s)
+        build_site(reports[-1], s)
         print("· 网页已生成，正在上传……")
         deploy(s)
         print(f"✓ 网站已更新：{site_url(s)}")
