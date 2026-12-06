@@ -229,7 +229,7 @@ curl -s http://127.0.0.1:8767/api/version          # 盯盘界面在跑
 ├─ CLAUDE.md              给 AI 的完整使用说明（先读这个）
 ├─ README.md              本文件
 ├─ 设置.example.json      示例设置（复制成 设置.json 再填，设置.json 不进 git）
-├─ 使用说明.txt           给交易者看的功能说明（每次更新追加）
+├─ 使用说明.txt           给交易者看的说明（现在怎么用；改了什么看 CHANGELOG.md）
 ├─ CHANGELOG.md           更新记录（含每次「如实说」的结论）
 ├─ 回测结论.md            检验过的打法 / 策略的回测结论
 ├─ 玉衡5.0.command        macOS 首次安装依赖用
