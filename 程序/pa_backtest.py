@@ -15,10 +15,6 @@
 """
 from __future__ import annotations
 
-import math
-import statistics as st
-
-SPLIT = "2018-01-01"
 TARGET_R = 2.0
 MAX_DAYS = 20
 ATR_PAD = 0.5
@@ -43,21 +39,6 @@ def _atr_series(h, l, c, n=14):
     return out
 
 
-def _rsi_series(c, n=14):
-    out = [None] * len(c)
-    if len(c) <= n:
-        return out
-    g = sum(max(c[i] - c[i - 1], 0) for i in range(1, n + 1)) / n
-    lo = sum(max(c[i - 1] - c[i], 0) for i in range(1, n + 1)) / n
-    out[n] = 100 - 100 / (1 + g / lo) if lo else 100
-    for i in range(n + 1, len(c)):
-        d = c[i] - c[i - 1]
-        g = (g * (n - 1) + max(d, 0)) / n
-        lo = (lo * (n - 1) + max(-d, 0)) / n
-        out[i] = 100 - 100 / (1 + g / lo) if lo else 100
-    return out
-
-
 class Bars:
     def __init__(self, rows):
         self.d = [r["date"] for r in rows]
@@ -69,7 +50,6 @@ class Bars:
         self.atr = _atr_series(self.h, self.l, self.c, 14)
         self.atr10 = _atr_series(self.h, self.l, self.c, 10)
         self.atr50 = _atr_series(self.h, self.l, self.c, 50)
-        self.rsi = _rsi_series(self.c, 14)
         n = len(self.c)
         self.ma20 = [_sma(self.c, 20, i) for i in range(n)]
         self.ma200 = [_sma(self.c, 200, i) for i in range(n)]
@@ -127,19 +107,6 @@ def sig_capitulation(b: Bars, i):
     return None
 
 
-def sig_rsi_w(b: Bars, i):
-    if i < 40 or b.rsi[i] is None or b.rsi[i - 1] is None:
-        return None
-    r = b.rsi
-    recent, earlier = min(r[i - 4:i + 1]), min(r[i - 20:i - 4])
-    if r[i - 1] <= 30 < r[i] and earlier < 30 and recent > earlier:
-        return "long", min(b.l[i - 10:i + 1]) - ATR_PAD * b.atr[i]
-    recent_h, earlier_h = max(r[i - 4:i + 1]), max(r[i - 20:i - 4])
-    if r[i - 1] >= 70 > r[i] and earlier_h > 70 and recent_h < earlier_h:
-        return "short", max(b.h[i - 10:i + 1]) + ATR_PAD * b.atr[i]
-    return None
-
-
 def sig_squeeze(b: Bars, i):
     if i < 60 or b.atr50[i - 1] is None:
         return None
@@ -155,19 +122,11 @@ def sig_squeeze(b: Bars, i):
     return None
 
 
-def sig_baseline_long(b: Bars, i):
-    if i < 220:
-        return None
-    return "long", min(b.l[i - 9:i + 1]) - ATR_PAD * b.atr[i]
-
-
 SIGNALS = {
     "trend_pullback": ("趋势回踩 MA20", sig_trend_pullback),
     "sweep": ("假突破 / 流动性扫荡", sig_sweep),
     "capitulation": ("投降反转（抄大底 / 摸大顶）", sig_capitulation),
-    "rsi_w": ("RSI 画 W 底 / M 顶", sig_rsi_w),
     "squeeze": ("波动压缩后大 K 突破", sig_squeeze),
-    "baseline_long": ("对照：只要空仓就做多", sig_baseline_long),
 }
 
 
@@ -177,7 +136,7 @@ def simulate(b: Bars, fn, start="2010-01-01", target_r=TARGET_R, max_days=MAX_DA
     trades = []
     i = 0
     n = len(b.c)
-    while i < n - 2:
+    while i < n - 1:
         if b.d[i] < start:
             i += 1
             continue
@@ -213,57 +172,3 @@ def simulate(b: Bars, fn, start="2010-01-01", target_r=TARGET_R, max_days=MAX_DA
                        "days": exit_i - e + 1, "i_entry": e, "i_exit": exit_i})
         i = exit_i + 1                              # 平仓后才看下一个信号
     return trades
-
-
-def r_stats(ts):
-    if not ts:
-        return {"n": 0}
-    rs = [t["r"] for t in ts]
-    cum = peak = mdd = 0.0
-    for r in rs:
-        cum += r
-        peak = max(peak, cum)
-        mdd = min(mdd, cum - peak)
-    return {"n": len(rs), "win": round(sum(r > 0 for r in rs) / len(rs), 3),
-            "avg_r": round(st.mean(rs), 3), "total_r": round(sum(rs), 1), "max_dd_r": round(mdd, 1),
-            "avg_days": round(st.mean(t["days"] for t in ts), 1)}
-
-
-# ---------------------------------------------------------------- 换算成买期权的收益
-
-def option_returns(b: Bars, ts, vix_map, iv_mult, dte=30, target_delta=None, fee=1.0):
-    """每笔交易：入场日买 call（做多）/ put（做空），出场日卖出。返回每笔收益率（含买卖价差与手续费）。"""
-    from . import backtest as bt
-    out = []
-    for t in ts:
-        e, x = t["i_entry"], t["i_exit"]
-        iv_in = vix_map.get(b.d[e])
-        iv_out = vix_map.get(b.d[x])
-        if not iv_in or not iv_out:
-            continue
-        iv_in, iv_out = iv_in / 100 * iv_mult, iv_out / 100 * iv_mult
-        call = t["side"] == "long"
-        spot = t["entry"]
-        if target_delta is None:
-            k = spot
-        else:                                       # 找 |Delta| 最接近目标的行权价
-            k, best = spot, 9
-            step = spot * 0.0025
-            for m in range(0, 80):
-                kk = spot + (m * step if call else -m * step)
-                _, d = bt.bs(spot, kk, dte / 365, iv_in, call)
-                if abs(abs(d) - target_delta) < best:
-                    k, best = kk, abs(abs(d) - target_delta)
-        mid_in, _ = bt.bs(spot, k, dte / 365, iv_in, call)
-        cost = mid_in + bt.half_spread(mid_in)
-        days_held = (int(b.d[x][:4]) - int(b.d[e][:4])) * 365 + _doy(b.d[x]) - _doy(b.d[e])
-        mid_out, _ = bt.bs(t["exit"], k, max(dte - days_held, 0) / 365, iv_out, call)
-        proceeds = max(mid_out - bt.half_spread(mid_out), 0)
-        ret = (proceeds * 100 - fee - cost * 100 - fee) / (cost * 100 + fee)
-        out.append({"ret": ret, "cost": cost * 100 + fee})
-    return out
-
-
-def _doy(d):
-    import datetime as dt
-    return dt.date.fromisoformat(d).timetuple().tm_yday

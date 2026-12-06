@@ -23,7 +23,8 @@ _CACHE = {"t": 0.0, "v": None}
 
 
 def _gap_class(g):
-    return "big_down" if g <= -0.75 else "down" if g <= -0.25 else "big_up" if g >= 0.75 else "up" if g >= 0.25 else "flat"
+    import intraday
+    return intraday.gap_class(g)
 
 
 def _load(name):
@@ -50,13 +51,18 @@ def _dollar_volume(codes):
 
 
 def _market_state():
+    import osutil
     import today
-    from zoneinfo import ZoneInfo
-    n = dt.datetime.now(ZoneInfo("America/New_York"))
+    n = osutil.et_now()
     m = n.hour * 60 + n.minute
-    if n.weekday() >= 5 or today.session_day(n) > n.date():
-        return "盘后" if n.weekday() < 5 and m >= 960 else "休市"
-    return "盘前" if m < 570 else ("盘中" if m < 960 else "盘后")
+    td = osutil.is_trading_day(n.date())
+    close_m = osutil.market_close_min(n.date())
+    overnight = (m >= 1200 and osutil.is_trading_day(n.date() + dt.timedelta(days=1))) or (m < 240 and td)
+    if overnight:
+        return "夜盘"
+    if not td or today.session_day(n) > n.date():
+        return "盘后" if td and close_m <= m < 1200 else "休市"
+    return "盘前" if m < 570 else ("盘中" if m < close_m else "盘后")
 
 
 def build(live=True, max_age=60):
@@ -113,10 +119,14 @@ def build(live=True, max_age=60):
     for c in codes:
         s = pm["stocks"][c]
         q = quotes.get(c) or {}
-        prev = q.get("prev")
-        if state == "盘前" or state == "休市":
+        if state in ("盘前", "休市", "夜盘"):
+            prev = q.get("prev")
             px = q.get("盘前") or q.get("夜盘") or None
+        elif state == "盘后":
+            prev = q.get("prev_close") or q.get("prev")
+            px = q.get("last") or None
         else:
+            prev = q.get("prev")
             px = q.get("last") or None
         chg = (px / prev - 1) * 100 if (px and prev) else None
         atr = s.get("atr") or None

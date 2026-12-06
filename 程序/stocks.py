@@ -11,7 +11,6 @@
   关键位（自己画的线）/ 个股参数（板块ETF、放量倍数、RSI 阈值…）/ 公司档案
 """
 import datetime as dt
-import socket
 from pathlib import Path
 
 import numpy as np
@@ -75,58 +74,58 @@ def load_settings(log):
                 out.append(d)
         return out
 
-    for d in rows("个股参数"):
-        code = _code(d.get("代码"))
-        if not code:
-            continue
-        p = {
-            "名称": str(d.get("名称") or "").strip(),
-            "板块": str(d.get("板块") or "").strip(),
-            "对比ETF": _code(d.get("对比ETF")),
-            "放量倍数": _num(d.get("放量倍数"), None),
-            "明显放量倍数": _num(d.get("明显放量倍数"), None),
-            "RSI超卖": _num(d.get("RSI超卖"), None),
-            "RSI超买": _num(d.get("RSI超买"), None),
-            "临近距离%": _num(d.get("临近距离%"), None),
-            "加入报告": str(d.get("加入报告") or "是").strip() not in ("否", "N", "n", "no", "No"),
-        }
-        if code in ("默认", "DEFAULT"):
-            for k in DEFAULT_PARAMS:
-                if p.get(k) not in (None, ""):
-                    defaults[k] = p[k]
-            continue
-        params[code] = p
-        order.append(code)
+    try:
+        for d in rows("个股参数"):
+            code = _code(d.get("代码"))
+            if not code:
+                continue
+            p = {
+                "名称": str(d.get("名称") or "").strip(),
+                "板块": str(d.get("板块") or "").strip(),
+                "对比ETF": _code(d.get("对比ETF")),
+                "放量倍数": _num(d.get("放量倍数"), None),
+                "明显放量倍数": _num(d.get("明显放量倍数"), None),
+                "RSI超卖": _num(d.get("RSI超卖"), None),
+                "RSI超买": _num(d.get("RSI超买"), None),
+                "临近距离%": _num(d.get("临近距离%"), None),
+                "加入报告": str(d.get("加入报告") or "是").strip() not in ("否", "N", "n", "no", "No"),
+            }
+            if code in ("默认", "DEFAULT"):
+                for k in DEFAULT_PARAMS:
+                    if p.get(k) not in (None, ""):
+                        defaults[k] = p[k]
+                continue
+            params[code] = p
+            order.append(code)
 
-    for i, d in enumerate(rows("关键位")):
-        code = _code(d.get("代码"))
-        price = _num(d.get("价格"), None)
-        if not code or price is None:
-            continue
-        if str(d.get("启用") or "是").strip() in ("否", "N", "n", "no", "No"):
-            continue
-        t = str(d.get("类型") or "关键").strip()
-        if t not in LINE_TYPES:
-            t = "关键"
-        lines.append(dict(code=code, type=t, price=price,
-                          note=str(d.get("备注") or "").strip(), src="手动"))
+        for i, d in enumerate(rows("关键位")):
+            code = _code(d.get("代码"))
+            price = _num(d.get("价格"), None)
+            if not code or price is None:
+                continue
+            if str(d.get("启用") or "是").strip() in ("否", "N", "n", "no", "No"):
+                continue
+            t = str(d.get("类型") or "关键").strip()
+            if t not in LINE_TYPES:
+                t = "关键"
+            lines.append(dict(code=code, type=t, price=price,
+                              note=str(d.get("备注") or "").strip(), src="手动"))
 
-    for d in rows("公司档案"):
-        code = _code(d.get("代码"))
-        if code:
-            profiles[code] = {k: str(v).strip() for k, v in d.items()
-                              if k != "代码" and v not in (None, "")}
+        for d in rows("公司档案"):
+            code = _code(d.get("代码"))
+            if code:
+                profiles[code] = {k: str(v).strip() for k, v in d.items()
+                                  if k != "代码" and v not in (None, "")}
+    finally:
+        wb.close()
     log(f"  ✓ 个股设置.xlsx：{len(params)} 只股票参数，{len(lines)} 条自定义关键位")
     return params, defaults, lines, profiles, order
 
 
 # ================================================================ moomoo OpenAPI
 def _port_open(host, port, timeout=1.5):
-    try:
-        with socket.create_connection((host, int(port)), timeout=timeout):
-            return True
-    except Exception:
-        return False
+    import osutil
+    return osutil.port_open(host, port, timeout=timeout)
 
 
 class Moomoo:
@@ -325,7 +324,9 @@ def rsi(close, n=14):
     up = d.clip(lower=0).ewm(alpha=1 / n, adjust=False, min_periods=n).mean()
     dn = (-d.clip(upper=0)).ewm(alpha=1 / n, adjust=False, min_periods=n).mean()
     rs = up / dn.replace(0, np.nan)
-    return (100 - 100 / (1 + rs)).fillna(100)
+    out = 100 - 100 / (1 + rs)
+    zero_dn = up.notna() & (dn == 0)
+    return out.mask(zero_dn & (up > 0), 100.0).mask(zero_dn & (up == 0), 50.0)
 
 
 def macd(close, fast=12, slow=26, sig=9):
@@ -526,37 +527,6 @@ def analyze_stock(code, k, p, lines, etf_k):
     return res
 
 
-def trend_txt(r):
-    if r["last"] > r["ma20"] > r["ma50"]:
-        t = "上升趋势"
-    elif r["last"] < r["ma20"] < r["ma50"]:
-        t = "下降趋势"
-    else:
-        t = "震荡"
-    if not np.isnan(r["ma200"]):
-        t += "，200日线" + ("上方" if r["last"] > r["ma200"] else "下方")
-    return t
-
-
-def macd_state(r):
-    pos = "零轴上" if r["dif"] > 0 else "零轴下"
-    if r["cross"]:
-        ago, kind, p = r["cross"]
-        return f"{pos}，{'今日' if ago == 0 else f'{ago}天前'}{kind}"
-    return f"{pos}，{'多头' if r['dif'] > r['dea'] else '空头'}排列"
-
-
-def link_txt(r):
-    cr = r.get("corr", np.nan)
-    if np.isnan(cr):
-        return "—"
-    if cr >= 0.7:
-        return f"高度同步（相关 {cr:.2f}）"
-    if cr >= 0.4:
-        return f"较同步（相关 {cr:.2f}）"
-    return f"走势较独立（相关 {cr:.2f}）"
-
-
 # ================================================================ 主流程
 def run(cfg, log=print, fake=False, light=False):
     mm_cfg = cfg.get("moomoo", {})
@@ -687,122 +657,3 @@ def fake_kline(code):
     return pd.DataFrame({"open": c, "high": c * 1.01, "low": c * 0.99, "close": c, "volume": v}, index=idx)
 
 
-# ================================================================ 写入报告
-def add_to_doc(S, h):
-    """h：报告的排版工具（para / table / heading / colors）。"""
-    para, table, heading = h["para"], h["table"], h["heading"]
-    RED, GREEN, GREY, ORANGE = h["RED"], h["GREEN"], h["GREY"], h["ORANGE"]
-    R = S["results"]
-
-    def f1(x, unit="%"):
-        return "—" if x is None or (isinstance(x, float) and np.isnan(x)) else f"{x:+.1f}{unit}"
-
-    def col(x):
-        return None if x is None or np.isnan(x) else (GREEN if x < 0 else RED if x > 0 else None)   # 红涨绿跌，与 moomoo 一致
-
-    heading("七、自选股总览", 1)
-    para(f"共 {len(R)} 只（列表来源：{S['watch_src']}；关键位：自定义 {S['n_lines']} 条 + moomoo 价格提醒 {S['n_reminders']} 条）。"
-         "按板块分组（▌开头的是板块汇总行：成员平均涨跌和上涨家数），组内按今日信号数量排序。", color=GREY, size=9)
-    if S["missing"]:
-        para("没有拿到数据：" + "、".join(S["missing"]), color=RED, size=9)
-    import sectors as SEC
-    R = sorted(R, key=lambda r: (SEC.order(r["sector"]), -sum(1 for s in r["signals"] if s[0] == "高"), -len(r["signals"])))
-    rows, cols = [], []
-    cur = object()
-    for r in R:
-        if r["sector"] != cur:
-            cur = r["sector"]
-            mem = [x for x in R if x["sector"] == cur]
-            a1 = float(np.nanmean([x["c1"] for x in mem]))
-            a5 = float(np.nanmean([x["c5"] for x in mem]))
-            rows.append([f"▌{SEC.label(cur)}", "", f1(a1), f1(a5), "", "", "",
-                         f"{sum(1 for x in mem if x['c1'] > 0)}/{len(mem)} 只上涨", ""])
-            cols.append([ORANGE, None, col(a1), col(a5), None, None, None, None, None])
-        rsi_c = RED if r["rsi"] < 30 or r["rsi"] > 70 else None
-        vr_c = ORANGE if r["vr"] >= 1.5 else None
-        lv = [l for l in r["levels"] if l["state"] and not l["state"].startswith("已在")]
-        lv_txt = "；".join(f"{l['type']}{l['price']:.2f} {l['state'].split('（')[0]}" for l in lv) or "—"
-        rows.append([f"{r['name']}\n{r['code']}", f"{r['last']:.2f}", f1(r["c1"]), f1(r["c5"]),
-                     f"{r['rsi']:.0f}", macd_state(r), f"{r['vr']:.1f}x", lv_txt, f1(r.get("rs5"))])
-        cols.append([None, None, col(r["c1"]), col(r["c5"]), rsi_c,
-                     RED if "金叉" in macd_state(r) else GREEN if "死叉" in macd_state(r) else None,
-                     vr_c, ORANGE if lv else None, col(r.get("rs5"))])
-    table(["股票", "收盘", "1日", "5日", "RSI14", "MACD", "量比", "关键位", "5日相对板块"],
-          rows, widths=[2.4, 1.5, 1.4, 1.4, 1.2, 2.6, 1.2, 3.6, 1.7], colors=cols, size=8.5)
-    para("量比 = 当日成交量 ÷ 过去 20 日平均成交量。5日相对板块 = 个股5日涨跌幅 − 对比ETF 5日涨跌幅，正数表示跑赢板块。"
-         "颜色与 moomoo 一致：红涨绿跌。", color=GREY, size=8.5)
-
-    heading("八、个股信号", 1)
-    any_sig = False
-    cmap = {"高": RED, "中": ORANGE, "提示": GREY}
-    srows, scols = [], []
-    for r in R:
-        for lvl, txt in r["signals"]:
-            srows.append([lvl, f"{r['name']} {r['code']}", txt])
-            scols.append([cmap[lvl], None, None])
-            any_sig = True
-    if any_sig:
-        order = {"高": 0, "中": 1, "提示": 2}
-        z = sorted(zip(srows, scols), key=lambda t: order[t[0][0]])
-        table(["级别", "股票", "信号"], [a for a, _ in z], widths=[1.4, 3.4, 12.2], colors=[b for _, b in z], size=9)
-    else:
-        para("今日自选股没有触发 RSI、MACD、放量或关键位信号。")
-
-    heading("九、板块联动", 1)
-    para("每个板块用对比ETF代表板块方向。「同涨同跌」看近60日个股与ETF日涨跌的相关系数："
-         "0.7 以上高度同步（主要受板块和大环境驱动），0.4 以下走势独立（主要看个股自身消息）。", color=GREY, size=9)
-    rows, cols = [], []
-    for s in S["sectors"]:
-        rows.append([s["name"], s["etf"], f1(s["e1"]), f1(s["e5"]), f1(s["s1"]),
-                     f"{s['ups']}/{s['n']}", "—" if np.isnan(s["corr"]) else f"{s['corr']:.2f}",
-                     "、".join(m["code"] for m in s["members"])])
-        cols.append([None, None, col(s["e1"]), col(s["e5"]), col(s["s1"]), None, None, None])
-    table(["板块", "ETF", "ETF 1日", "ETF 5日", "成员平均1日", "上涨家数", "平均相关", "成员"],
-          rows, widths=[2.6, 1.3, 1.5, 1.5, 1.9, 1.5, 1.5, 5.2], colors=cols, size=9)
-    lines_ = []
-    for s in S["sectors"]:
-        if np.isnan(s["e1"]):
-            continue
-        same = all(np.sign(m["c1"]) == np.sign(s["e1"]) for m in s["members"])
-        diverge = [m for m in s["members"] if np.sign(m["c1"]) != np.sign(s["e1"]) and abs(m["c1"] - s["e1"]) >= 1.5]
-        if same and s["n"] > 1:
-            lines_.append(f"{s['name']}：成员与 {s['etf']} 今日同向（{'同涨' if s['e1'] > 0 else '同跌'}），板块效应明显。")
-        elif diverge:
-            lines_.append(f"{s['name']}：{'、'.join(m['name'] for m in diverge)} 与板块方向相反，留意个股消息。")
-    groups = SEC.group([(r["sector"], r["c1"], r) for r in S["results"]])
-    for a in SEC.anomalies(groups):
-        lines_.insert(0, "⚡ 板块集体异动：" + SEC.anomaly_text(a))
-    for t in lines_:
-        para(t)
-
-    heading("十、个股档案", 1)
-    para("业务、优势、催化剂和利好/利空来自你在「个股设置.xlsx → 公司档案」里写的内容；财报日和新闻标题为自动获取（英文原标题，未做利好利空判断）。",
-         color=GREY, size=9)
-    for r in R:
-        heading(f"{r['name']}（{r['code']}）　{r['last']:.2f}　{f1(r['c1'])}", 2)
-        pr, ex = r["profile"], r["extra"]
-        p = para(f"板块：{r['sector'] or '未分类'}（对比 {r['etf']}，{link_txt(r)}）　趋势：{trend_txt(r)}", size=9.5, space_after=2)
-        for label in ("基本业务", "核心产品/优势", "未来动作/催化剂", "利好", "利空", "我的观点"):
-            if pr.get(label):
-                para(f"{label}：{pr[label]}", size=9.5, space_after=2)
-        ed = ex.get("earnings")
-        if ed:
-            days = (ed - dt.date.today()).days
-            warn = days >= 0 and days <= 14
-            para(f"下次财报：{ed}（{'还有 ' + str(days) + ' 天' if days >= 0 else '已过'}）" +
-                 ("　⚠ 两周内发财报，注意波动和指引" if warn else ""),
-                 color=ORANGE if warn else None, size=9.5, space_after=2)
-        if r["levels"]:
-            para("关键位：" + "；".join(
-                f"{l['type']} {l['price']:.2f}（{l['src']}{'，' + l['note'] if l['note'] else ''}）距 {l['dist']:+.1f}%"
-                for l in r["levels"]), size=9.5, space_after=2)
-        for n in ex.get("news", []):
-            para(f"· {n['date']} {n['title']}" + (f"（{n['src']}）" if n["src"] else ""), color=GREY, size=9, space_after=2)
-        if not any(pr.get(k) for k in ("基本业务", "核心产品/优势", "未来动作/催化剂", "利好", "利空")):
-            para("（公司档案还没填写）", color=GREY, size=9, space_after=2)
-
-
-def source_rows(S):
-    from collections import Counter
-    cnt = Counter(S["ksrc"].values())
-    return "，".join(f"{k} {v} 个" for k, v in cnt.items())
