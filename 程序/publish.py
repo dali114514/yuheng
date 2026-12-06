@@ -36,7 +36,7 @@ INCLUDE = [
     "程序/*.py", "程序/*.html", "程序/*.css", "程序/*.js", "程序/*.sh", "程序/*.applescript", "程序/requirements.txt",
     "程序/brand/*",
     "玉衡5.0.command", "修复App.command", "玉衡5.0.bat",
-    "VERSION", "CHANGELOG.md", "CONTRIBUTING.md", "CLAUDE.md", "数据结构.md", "使用说明.txt", "Discord机器人使用说明.md",
+    "VERSION", "CHANGELOG.md", "CONTRIBUTING.md", "CLAUDE.md", "数据结构.md", "回测结论.md", "使用说明.txt", "Discord机器人使用说明.md",
     "数据/说明.md", "数据/Claude使用说明.md", "数据/基本纪律.md",
     "报告/*回测*.md", "报告/开盘剧本统计_*.md", "报告/形态概率_*.md", "报告/功能测试和重复检查_*.md", "报告/AI泡沫周报_*.md",
 ]
@@ -172,9 +172,8 @@ def build_tree(first):
     (WORK / "设置.example.json").write_text(example_settings(), encoding="utf-8")
     (WORK / "README.md").write_text((HERE / "publish_readme.md").read_text(encoding="utf-8").replace("{{VERSION}}", version()),
                                     encoding="utf-8")
-    (WORK / ".gitattributes").write_text("*.bat text eol=crlf\n", encoding="utf-8")       # git 里也保持 CRLF
-    (WORK / ".gitignore").write_text("设置.json\n程序/data/\n程序/.venv/\n__pycache__/\n*.pyc\n"
-                                     "网站/\nhost_setup/\n.备份_改动前/\n*.app/\n.DS_Store\n", encoding="utf-8")
+    for name in (".gitignore", ".gitattributes"):   # 和工作区同一份（.gitattributes 让 .bat 在 git 里也保持 CRLF）
+        shutil.copy(ROOT / name, WORK / name)
 
 
 def scan():

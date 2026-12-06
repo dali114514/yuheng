@@ -144,8 +144,8 @@ ul.tight { margin: 6px 0 0; padding-left: 18px; font-size: 13px; }
 #libStops table, #libOpts table { min-width: 980px; }
 .symseg { flex-wrap: wrap; }
 .symseg button { padding: 3px 9px; font-size: 12px; display: inline-flex; align-items: center; gap: 5px; }
-.sumtab td.code { cursor: pointer; }
-.sumtab td.code:hover { text-decoration: underline; }
+#sumSignals td.code { cursor: pointer; }
+#sumSignals td.code:hover { text-decoration: underline; }
 .bar2 { display: inline-block; height: 8px; border-radius: 2px; background: var(--series-1); vertical-align: middle; }
 .frac { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .sumtab { min-width: 980px; }
@@ -382,17 +382,6 @@ async function loadLib() {
     renderSummary(); await loadSym(sym);
   } catch (e) { $("#libNow").innerHTML = `<div class="empty">读取失败：${esc(e.message)}</div>`; }
 }
-
-$("#libRefresh").addEventListener("click", async () => {
-  const b = $("#libRefresh"), log = $("#libLog");
-  b.disabled = true; log.style.display = "block"; log.textContent = "正在拉取最新日线并重算 34 条策略（大约 10–30 秒）…";
-  try {
-    const r = await fetch("/api/action/library", { method: "POST", headers: { "X-Optbot": "1" } });
-    const j = await r.json(); log.textContent = j.message;
-    await loadLib(); await loadPlaybook();
-  } catch (e) { log.textContent = "出错：" + e.message; }
-  b.disabled = false;
-});
 
 function stateText(lv) {
   const held = lv.position === 1 ? "持有多头" : lv.position === -1 ? "持有空头" : "";

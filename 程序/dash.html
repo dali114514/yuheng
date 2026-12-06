@@ -403,7 +403,7 @@ function gcls(g) { return g === "A" ? "A" : g === "B" ? "B" : g === "C" ? "C" : 
 
 function evHTML(e) {
   const c = e.card, dirw = e.dir > 0 ? "看多" : "看空";
-  if (e.grade === "纪律不允许") return `<div class="ev" style="padding:6px 12px;opacity:.75"><span class="grade X">纪律不允许</span> <span class="${e.dir > 0 ? "up" : "down"}">${esc(e.name)}</span> <span class="small">${esc(e.frame)} · ${e.t} · ${esc((e.checks[0] || "").replace("✗ ", ""))}${c ? " · 历史 " + c.rows[0].win.toFixed(0) + "%（基准 " + c.rows[0].base.toFixed(0) + "%）" : ""}</span></div>`;
+  if (e.grade === "纪律不允许") return `<div class="ev" style="padding:6px 12px;opacity:.75"><span class="grade X">纪律不允许</span> <span class="${e.dir > 0 ? "up" : "down"}">${esc(e.name)}</span> <span class="small">${esc(e.frame)} · ${e.t} · ${esc((e.checks[0] || "").replace("✗ ", ""))}${c && c.rows && c.rows.length ? " · 历史 " + c.rows[0].win.toFixed(0) + "%（基准 " + c.rows[0].base.toFixed(0) + "%）" : ""}</span></div>`;
   let bars = "";
   if (c && c.rows.length) {
     const all = c.rows[0];
@@ -527,7 +527,7 @@ $("#liveb").onclick = () => setReplay("", "");
 function step(k) { const d = replay.d || (LIST && LIST.day); let t = replay.t || (DET && DET.t) || "09:40"; let [h, m] = t.split(":").map(Number); m += k;
   const tot = Math.min(960, Math.max(576, h * 60 + m)); setReplay(d, `${String(Math.floor(tot / 60)).padStart(2, "0")}:${String(tot % 60).padStart(2, "0")}`); }
 $("#back").onclick = () => step(-1); $("#fwd").onclick = () => step(1);
-document.addEventListener("keydown", e => { if (e.target.tagName === "INPUT") return; if (e.key === "ArrowLeft") step(-1); if (e.key === "ArrowRight") step(1); });
+document.addEventListener("keydown", e => { if (/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return; if (e.key === "ArrowLeft") step(-1); if (e.key === "ArrowRight") step(1); });
 
 try { if (localStorage.getItem("dash.more") === "1") document.body.classList.add("more"); } catch (e) {}
 function moreLabel() { $("#morebtn").textContent = document.body.classList.contains("more") ? "收起详细" : "展开详细（理由、纪律逐条、六行看盘、资金和期权、形态、相似日）"; }
@@ -539,7 +539,8 @@ document.querySelectorAll("#owm button").forEach(b => b.onclick = () => { OWM = 
 owmUI();
 async function refresh() { await loadList(); await loadDetail(); }
 refresh();
-setInterval(() => { if (!replay.d && !replay.t && LIST && LIST.note === "实时") refresh(); }, 15000);
+let _tk = 0;
+setInterval(() => { if (!replay.d && !replay.t && ((LIST && LIST.note === "实时") || ++_tk % 4 === 0)) refresh(); }, 15000);
 addEventListener("resize", () => { if (DET && DET.bars) drawChart(); document.querySelectorAll(".spark").forEach(drawSpark); });
 </script>
 <script src="/cyber.js"></script>

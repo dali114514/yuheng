@@ -197,6 +197,18 @@ def update(cfg, log=print, codes=None, backfill=False, freqs=("1d", "5m", "1m"),
                 added[f] += save(con, f, code, df)
             if backfill and log:
                 log(f"  · 回填 {j + 1}/{len(jobs)} {code} {f}")
+        if not backfill and added.get("1m", 0) > 0:
+            try:
+                import json
+                import os
+                r = con.execute("SELECT MAX(substr(ts,1,10)) FROM bars_1m WHERE code='QQQ'").fetchone()
+                if r and r[0]:
+                    done_p = DB_PATH.parent / ".history_done.json"
+                    tmp_p = done_p.with_name(f".history_done.{os.getpid()}.tmp")
+                    tmp_p.write_text(json.dumps({"day": r[0], "at": time.time()}, ensure_ascii=False), encoding="utf-8")
+                    os.replace(tmp_p, done_p)
+            except Exception:
+                pass
     finally:
         con.close()
         if own:
