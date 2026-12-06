@@ -14,7 +14,6 @@
 """
 import datetime as dt
 import json
-import re
 import sys
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -23,7 +22,6 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 ET = ZoneInfo("America/New_York")
 ROOT = HERE.parent / "数据" / "今日"
-INFO = HERE.parent / "数据" / "冷数据" / "信息面"
 
 TEMPLATE = {
     "日期": "",
@@ -116,24 +114,13 @@ def plan_text(p):
             f"{lim.get('最晚开仓')} 后不开新仓。{p.get('一句话', '')}")
 
 
-def sync_old_plan(p, day=None):
-    """锁定后同步到原来的「盘前计划」（Discord「计划」、复盘对照都用它）。"""
-    try:
-        import journal
-        journal.save_plan(day or session_day(), plan_text(p))
-    except Exception:
-        pass
-
-
 # ================================================================ 盘前资料（程序整理，给 Claude 和你看）
-def _pct(x):
-    return "—" if x is None else f"{x:+.2f}%"
-
-
 def premarket_quotes(cfg):
     import stocks
     import news
     codes = [w["code"] for w in news.research(cfg)]
+    if not codes:
+        return {}, "K 线库还没有股票，无法取盘前行情"
     mm = stocks.Moomoo(cfg.get("moomoo") or {}, lambda *a, **k: None)
     out = {}
     n = dt.datetime.now(ET)
@@ -142,21 +129,21 @@ def premarket_quotes(cfg):
         return out, "OpenD 没连上，没有盘前行情"
     try:
         ret, df = mm.ctx.get_market_snapshot(["US." + c for c in codes])
-        if ret == mm.ft.RET_OK:
-            for _, r in df.iterrows():
-                c = str(r["code"]).replace("US.", "")
-                g = lambda k: float(r.get(k) or 0) if k in r and r.get(k) == r.get(k) else 0.0
-                prev, last = g("prev_close_price"), g("last_price")
-                # 开盘前（含夜盘、周末）：moomoo 的 prev_close 是「上上个」收盘，last_price 才是最近一个常规时段收盘
-                if before_open and last:
-                    prev = last
-                q = dict(prev=prev, last=last, vol=g("volume"))
-                for key, cn in (("pre", "盘前"), ("overnight", "夜盘"), ("after", "盘后")):
-                    px = g(f"{key}_price")
-                    if px:
-                        q[cn] = px
-                        q[cn + "%"] = (px / prev - 1) * 100 if prev else None
-                out[c] = q
+        if ret != mm.ft.RET_OK:
+            return out, f"读取盘前快照失败：{df}"
+        for _, r in df.iterrows():
+            c = str(r["code"]).replace("US.", "")
+            g = lambda k: float(r.get(k) or 0) if k in r and r.get(k) == r.get(k) else 0.0
+            prev_raw, last = g("prev_close_price"), g("last_price")
+            prev = last if (before_open and last) else prev_raw
+            # 开盘前（含夜盘、周末）：moomoo 的 prev_close 是「上上个」收盘，last_price 才是最近一个常规时段收盘
+            q = dict(prev=prev, prev_close=prev_raw, last=last, vol=g("volume"))
+            for key, cn in (("pre", "盘前"), ("overnight", "夜盘"), ("after", "盘后")):
+                px = g(f"{key}_price")
+                if px:
+                    q[cn] = px
+                    q[cn + "%"] = (px / prev - 1) * 100 if prev else None
+            out[c] = q
     finally:
         mm.close()
     return out, ""
@@ -264,5 +251,5 @@ def make_full(cfg, log=print, run_grok=True, want_brief=False):
 
 
 if __name__ == "__main__":
-    import macro_report as mr
-    print(make_full(mr.load_config(), log=None) if "--full" in sys.argv else make_pack(mr.load_config()))
+    import osutil
+    print(make_full(osutil.load_cfg(), log=None) if "--full" in sys.argv else make_pack(osutil.load_cfg()))

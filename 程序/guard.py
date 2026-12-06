@@ -18,31 +18,28 @@
 import datetime as dt
 import json
 import re
-import os
 import signal
-import subprocess
 import sys
 import time
 import traceback
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 HERE = Path(__file__).resolve().parent
 BASE = HERE.parent
 sys.path.insert(0, str(HERE))
+import osutil  # noqa: E402
 import today   # noqa: E402
 
-ET = ZoneInfo("America/New_York")
+ET = osutil.ET
 HOT = BASE / "数据" / "热数据"
 STATUS = HERE / "data" / ".guard_status.json"
-PID_FILE = HERE / ".guard.pid"
 LOG = BASE / "报告" / "纪律日志.txt"
 SCHEMA = """CREATE TABLE IF NOT EXISTS discipline_events (
     date TEXT, ts TEXT, kind TEXT, code TEXT, detail TEXT, PRIMARY KEY (date, kind, code, detail))"""
 
-
-def et_now():
-    return dt.datetime.now(ET)
+et_now = osutil.et_now
+cfg_all = osutil.load_cfg
+_hm = osutil.hm_to_min
 
 
 def log(t):
@@ -52,21 +49,24 @@ def log(t):
     print(t, flush=True)
 
 
-def cfg_all():
-    try:
-        return json.loads((BASE / "设置.json").read_text(encoding="utf-8"))
-    except Exception:
-        return {}
-
-
 def popup(title, msg, critical=True):
     """重要的：弹窗 + 提示音；一般的：系统通知。macOS / Windows / Linux 都能用（osutil.popup）。"""
-    import osutil
     osutil.popup(title, msg, critical)
+
+
+_SEEN_DAY, _SEEN = None, set()
 
 
 def record(day, kind, code, detail):
     """记一次事件；同一天同一条只记一次。返回 True = 第一次（要提醒）。"""
+    global _SEEN_DAY
+    ds = str(day)
+    if ds != _SEEN_DAY:
+        _SEEN.clear()
+        _SEEN_DAY = ds
+    key = (ds, kind, code, detail)
+    if key in _SEEN:
+        return False
     try:
         import store
         con = store.connect()
@@ -74,11 +74,14 @@ def record(day, kind, code, detail):
             con.execute(SCHEMA)
             with con:
                 cur = con.execute("INSERT OR IGNORE INTO discipline_events VALUES (?,?,?,?,?)",
-                                  (str(day), dt.datetime.now().isoformat(timespec="seconds"), kind, code, detail))
+                                  (ds, dt.datetime.now().isoformat(timespec="seconds"), kind, code, detail))
+                _SEEN.add(key)
                 return cur.rowcount > 0
         finally:
             con.close()
-    except Exception:
+    except Exception as e:
+        _SEEN.add(key)
+        log(f"纪律事件写库失败：{e!r}")
         return True
 
 
@@ -86,6 +89,7 @@ def record(day, kind, code, detail):
 class Broker:
     def __init__(self, cfg):
         self.cfg, self.ft, self.ctx, self.accs = cfg, None, None, []
+        self._prev = {"day": None, "map": {}, "fail": {}}
 
     def deals(self):
         """今天的成交 [dict(code, side, qty, price, order_id, time)]；读不到返回 None。"""
@@ -114,6 +118,56 @@ class Broker:
             self.close()
             return None
         return out
+
+    def today_pnl(self, deals):
+        """复用已有的交易连接算今日盈亏（不重复建交易连接）；失败返回 None。"""
+        if self.ctx is None or deals is None:
+            return None
+        import risk
+        positions = []
+        try:
+            for acc in self.accs:
+                ret, d = self.ctx.position_list_query(trd_env=self.ft.TrdEnv.REAL, acc_id=int(acc), refresh_cache=True)
+                if ret != self.ft.RET_OK:
+                    return None
+                for _, r in d.iterrows():
+                    if str(r.get("code", "")).startswith("US."):
+                        positions.append(dict(code=str(r["code"]), qty=osutil.num(r.get("qty")),
+                                              today_pl_val=osutil.num(r.get("today_pl_val"))))
+        except Exception:
+            self.close()
+            return None
+        today_d = et_now().date()
+        if self._prev["day"] != today_d:
+            self._prev.update(day=today_d, map={}, fail={})
+        res = risk.compute(positions, deals, self._prev["map"])
+        now_t = time.time()
+        need = [c for c in res["missing"] if c not in self._prev["map"] and now_t - self._prev["fail"].get(c, 0.0) >= 60]
+        if need:
+            got = set()
+            try:
+                import stocks
+                mm = stocks.Moomoo(self.cfg.get("moomoo") or {}, lambda *a, **k: None)
+                if mm.ok:
+                    try:
+                        ret, d = mm.ctx.get_market_snapshot(need)
+                        if ret == mm.ft.RET_OK:
+                            for _, r in d.iterrows():
+                                code_ = str(r["code"])
+                                v = osutil.num(r.get("prev_close_price"))
+                                if v > 0:
+                                    self._prev["map"][code_] = v
+                                    self._prev["fail"].pop(code_, None)
+                                    got.add(code_)
+                    finally:
+                        mm.close()
+            except Exception:
+                pass
+            for c in need:
+                if c not in got:
+                    self._prev["fail"][c] = now_t
+            res = risk.compute(positions, deals, self._prev["map"])
+        return res["total"]
 
     def close(self):
         try:
@@ -157,11 +211,6 @@ def direction(code, side):
     return p["underlying"], None, False          # 卖出平仓 / 买回平仓
 
 
-def _hm(s):
-    h, m = str(s).split(":")
-    return int(h) * 60 + int(m)
-
-
 def check(plan, deals, pnl, q, day, now):
     """纯判断（方便测试）：返回 (要提醒的 [(kind, code, detail, critical)], 状态 dict)。"""
     lim = plan["限制"]
@@ -201,7 +250,7 @@ def check(plan, deals, pnl, q, day, now):
         alerts.append(("超过笔数", "", f"今天已经开了 {n} 笔，上限 {mx} 笔", True))
     ml = lim.get("单日最大亏损_美元")
     if ml and pnl is not None and pnl <= -float(ml):
-        alerts.append(("到亏损上限", "", f"今日盈亏 ${pnl:,.0f}，已到单日上限 ${float(ml):,.0f}：今天停手", True))
+        alerts.append(("到亏损上限", "", f"今日盈亏 ${pnl:,.0f}（未扣手续费），已到单日上限 ${float(ml):,.0f}：今天停手", True))
     for w in plan["观察名单"]:
         x = q.get(w["代码"])
         if not x or not x["last"]:
@@ -256,8 +305,7 @@ def write_status(st, events):
 
 
 def main():
-    PID_FILE.write_text(str(os.getpid()))
-    signal.signal(signal.SIGTERM, lambda *_: (PID_FILE.unlink(missing_ok=True), sys.exit(0)))
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     log("纪律程序启动")
     broker, events, cur_day = None, [], None
     while True:
@@ -277,19 +325,16 @@ def main():
             deals, pnl, q = [], None, {}
             if live:
                 broker = broker or Broker(cfg)
+                broker.cfg = cfg
                 deals = broker.deals()
-                try:
-                    import risk
-                    r = risk.today(cfg)
-                    pnl = r["total"] if r.get("ok") else None
-                except Exception:
-                    pnl = None
+                pnl = broker.today_pnl(deals)
                 codes = sorted({w["代码"] for w in plan["观察名单"]} | {str(r.get("代码") or "").upper() for r in plan.get("提醒") or []} - {""})
                 q = quotes(cfg, codes)
             alerts, st = check(plan, deals, pnl, q, day, n)
             for kind, code, detail, critical in alerts:
                 key = re.sub(r"[，（]?现价 [\d.,]+）?", "", detail)        # 同一个价位每天只提醒一次（不含现价，否则每分钟都算新的）
-                if record(day, kind, code, key if kind in ("到关键价位", "提醒", "到认错价") else kind + code + detail[:20]):
+                dedup = "到亏损上限" if kind == "到亏损上限" else (key if kind in ("到关键价位", "提醒", "到认错价") else kind + code + detail[:20])
+                if record(day, kind, code, dedup):
                     events.append(f"{n:%H:%M} {kind}：{detail}")
                     log(f"{kind}：{detail}")
                     if st["locked"]:

@@ -39,8 +39,22 @@ def summary(day, path=None):
     con = journal.connect(path)
     L = [f"**收盘复盘 · {day}（美东）**"]
     try:
+        plan_new = None
+        try:
+            import today
+            plan_new = today.load_plan(day)
+        except Exception:
+            plan_new = None
         p = con.execute("SELECT bias, max_trades, text FROM daily_plan WHERE date = ?", (str(day),)).fetchone()
-        L.append(f"盘前计划：{p[2][:120]}" if p else "盘前计划：没定（在 Claude 里说「开始今天」定打法，锁定后自动写进来）")
+        if plan_new:
+            max_tr = (plan_new.get("限制") or {}).get("最多笔数")
+            L.append(f"盘前计划：{today.plan_text(plan_new)[:120]}")
+        elif p:
+            max_tr = p[1]
+            L.append(f"盘前计划：{p[2][:120]}")
+        else:
+            max_tr = None
+            L.append("盘前计划：没定（在 Claude 里说「开始今天」定打法，锁定后自动写进来）")
 
         # 交易
         tr = con.execute("SELECT contract, direction, open_ts, close_ts, qty, pnl, tag, plan_note, your_reason, underlying "
@@ -54,8 +68,12 @@ def summary(day, path=None):
                 if g:
                     win = sum(1 for t in g if (t[5] or 0) > 0)
                     L.append(f"· {tag}：{len(g)} 笔，赚 {win} 笔，合计 {money(sum(t[5] or 0 for t in g))}")
-            if p and p[1] and len(tr) > p[1]:
-                L.append(f"⚠ 计划最多 {p[1]} 笔，实际做了 {len(tr)} 笔")
+            try:
+                max_tr_n = int(max_tr) if max_tr not in (None, "") else None
+            except Exception:
+                max_tr_n = None
+            if max_tr_n and max_tr_n > 0 and len(tr) > max_tr_n:
+                L.append(f"⚠ 计划最多 {max_tr_n} 笔，实际做了 {len(tr)} 笔")
             need = [t for t in tr if t[6] != "计划内" and not t[8]]
             if need:
                 L.append("\n**这几笔不在计划内，回一句当时为什么做**（发「原因 代码 你的原因」）：")
@@ -75,57 +93,64 @@ def summary(day, path=None):
 def run(cfg, log=print, day=None):
     day = day or et_today()
     parts = []
+    hist_msg = ""
     try:
-        parts.append(history.update(cfg, log=lambda *a, **k: None))
+        hist_msg = history.update(cfg, log=lambda *a, **k: None) or ""
+        parts.append(hist_msg)
     except Exception as e:
-        parts.append(f"✗ K 线入库出错：{e!r}"[:200])
-    try:                                          # 冷数据文件夹（给 Claude 读）
-        import cold
-        parts.append(cold.export(log=None))
-    except Exception as e:
-        parts.append(f"✗ 冷数据更新出错：{e!r}"[:200])
-    try:
+        hist_msg = f"✗ K 线入库出错：{e!r}"[:200]
+        parts.append(hist_msg)
+    hist_failed = any(x in hist_msg for x in ("✗ K 线入库", "K 线没有入库", "1 分钟 0 根"))
+    sc = None
+    try:                                              # 成交不靠 K 线：K 线入库失败也照常拉
         _, msg = journal.sync_fills(cfg, log=log)
         parts.append(msg)
         journal.build_trades()
     except Exception as e:
         parts.append(f"✗ 成交记录出错：{e!r}"[:200])
-    sc = None
-    try:                                          # 盘感引擎：用今天的 K 线更新缓存，再算今天每次判断之后真实怎么走
-        import engine
-        parts.append(engine.load_cache(log=None) and "盘感引擎缓存已更新")
-        sc = engine.evaluate_calls(day, cfg)
-    except Exception as e:
-        parts.append(f"✗ 盘感引擎出错：{e!r}"[:200])
-    try:                                          # 玉衡策略库：用今天的日线重算（单独进程，约 10 秒）
-        import subprocess
-        import sys as _sys
-        r = subprocess.run([_sys.executable, str(Path(__file__).with_name("stratlib.py"))], capture_output=True,
-                           text=True, encoding="utf-8", errors="replace", timeout=900, stdin=subprocess.DEVNULL)
-        last = [x for x in (r.stdout or "").splitlines() if x.startswith("策略库已更新")]
-        parts.append(last[-1] if last and r.returncode == 0 else f"✗ 策略库出错：{(r.stdout + r.stderr)[-200:]}")
-        ri = subprocess.run([_sys.executable, str(Path(__file__).with_name("intraday.py"))], capture_output=True,
-                            text=True, encoding="utf-8", errors="replace", timeout=1800, stdin=subprocess.DEVNULL)
-        li = [x for x in (ri.stdout or "").splitlines() if x.startswith("日内策略库已更新")]
-        parts.append(li[-1] if li and ri.returncode == 0 else f"✗ 日内策略库出错：{(ri.stdout + ri.stderr)[-200:]}")
-        if ri.returncode == 0:                    # 仓位方案回测（在新的日内策略库上，约 2 分钟）
-            rz = subprocess.run([_sys.executable, str(Path(__file__).with_name("sizing.py"))], capture_output=True,
+    if hist_failed:
+        parts.append("K 线入库未成功，跳过冷数据、盘感缓存、策略库与全量同步")
+    else:
+        try:                                          # 冷数据文件夹（给 Claude 读）
+            import cold
+            parts.append(cold.export(log=None))
+        except Exception as e:
+            parts.append(f"✗ 冷数据更新出错：{e!r}"[:200])
+        try:                                          # 盘感引擎：用今天的 K 线更新缓存，再算今天每次判断之后真实怎么走
+            import engine
+            parts.append(engine.load_cache(log=None) and "盘感引擎缓存已更新")
+            sc = engine.evaluate_calls(day, cfg)
+        except Exception as e:
+            parts.append(f"✗ 盘感引擎出错：{e!r}"[:200])
+        try:                                          # 玉衡策略库：用今天的日线重算（单独进程，约 10 秒）
+            import subprocess
+            import sys as _sys
+            r = subprocess.run([_sys.executable, str(Path(__file__).with_name("stratlib.py"))], capture_output=True,
+                               text=True, encoding="utf-8", errors="replace", timeout=900, stdin=subprocess.DEVNULL)
+            last = [x for x in (r.stdout or "").splitlines() if x.startswith("策略库已更新")]
+            parts.append(last[-1] if last and r.returncode == 0 else f"✗ 策略库出错：{(r.stdout + r.stderr)[-200:]}")
+            ri = subprocess.run([_sys.executable, str(Path(__file__).with_name("intraday.py"))], capture_output=True,
                                 text=True, encoding="utf-8", errors="replace", timeout=1800, stdin=subprocess.DEVNULL)
-            lz = [x for x in (rz.stdout or "").splitlines() if x.startswith("仓位方案回测已更新")]
-            parts.append(lz[-1] if lz and rz.returncode == 0 else f"✗ 仓位方案回测出错：{(rz.stdout + rz.stderr)[-200:]}")
-        if r.returncode == 0:
-            import playbook                       # 下一个交易日的今日预案（按新的行情重挑）
-            pb = playbook.build(log=None)
-            go = [s["code"] + s["action"] for s in pb["stocks"] if s["level"] != "无"]
-            parts.append(f"今日预案（{pb['day']}）：大盘「{pb['market']['regime']}」；" + ("、".join(go) if go else "没有挑中的策略，按不做准备"))
-    except Exception as e:
-        parts.append(f"✗ 策略库出错：{e!r}"[:200])
-    try:
-        import sync
-        if sync.settings(cfg).get("启用"):
-            parts.append(sync.run(cfg, full=True))
-    except Exception as e:
-        parts.append(f"✗ E 盘同步出错：{e!r}"[:200])
+            li = [x for x in (ri.stdout or "").splitlines() if x.startswith("日内策略库已更新")]
+            parts.append(li[-1] if li and ri.returncode == 0 else f"✗ 日内策略库出错：{(ri.stdout + ri.stderr)[-200:]}")
+            if ri.returncode == 0:                    # 仓位方案回测（在新的日内策略库上，约 2 分钟）
+                rz = subprocess.run([_sys.executable, str(Path(__file__).with_name("sizing.py"))], capture_output=True,
+                                    text=True, encoding="utf-8", errors="replace", timeout=1800, stdin=subprocess.DEVNULL)
+                lz = [x for x in (rz.stdout or "").splitlines() if x.startswith("仓位方案回测已更新")]
+                parts.append(lz[-1] if lz and rz.returncode == 0 else f"✗ 仓位方案回测出错：{(rz.stdout + rz.stderr)[-200:]}")
+            if r.returncode == 0:
+                import playbook                       # 下一个交易日的今日预案（按新的行情重挑）
+                pb = playbook.build(log=None)
+                go = [s["code"] + s["action"] for s in pb["stocks"] if s["level"] != "无"]
+                parts.append(f"今日预案（{pb['day']}）：大盘「{pb['market']['regime']}」；" + ("、".join(go) if go else "没有挑中的策略，按不做准备"))
+        except Exception as e:
+            parts.append(f"✗ 策略库出错：{e!r}"[:200])
+        try:
+            import sync
+            if sync.settings(cfg).get("启用"):
+                parts.append(sync.run(cfg, full=True))
+        except Exception as e:
+            parts.append(f"✗ E 盘同步出错：{e!r}"[:200])
     text = summary(day) + today_extras(day) + (f"\n\n**{sc.splitlines()[0]}**" + ("\n" + "\n".join(sc.splitlines()[1:]) if "\n" in sc else "")
                                                if sc else "")
     try:                                          # 存一份到今日文件夹，和 Claude 复盘时用
@@ -208,8 +233,8 @@ def check(cfg):
 
 
 if __name__ == "__main__":
-    import macro_report as mr
-    cfg = mr.load_config()
+    import osutil
+    cfg = osutil.load_cfg()
     if "--check" in sys.argv:
         check(cfg)
     elif "--backfill" in sys.argv:

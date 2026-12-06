@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-import math
 import sys
 import time
 from pathlib import Path
@@ -323,7 +322,7 @@ def portfolio(trades, scheme, streak=None, giveback=None):
                 run += p
                 peak = max(peak, run)
                 losing = losing + 1 if p < 0 else 0
-            if taken >= DAY_TRADES or pl <= -DAY_LOSS:
+            if (scheme != "roll" and taken >= DAY_TRADES) or pl <= -DAY_LOSS:
                 break
             if streak and losing >= streak:
                 break
