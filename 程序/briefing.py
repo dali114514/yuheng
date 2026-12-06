@@ -194,18 +194,21 @@ def flash(watch, hours=24, per_stock=3, macro_cap=5):
 
 # ================================================================ 三、自选股
 def _session():
-    """美东时间判断当前时段。夜盘 = 周日到周四 20:00 至次日 4:00（moomoo 美股夜盘）。"""
+    """美东时间判断当前时段。夜盘 = 交易日前一晚 20:00 至次日 4:00（moomoo 美股夜盘）。"""
+    import osutil
     n = dt.datetime.now(ET)
-    m, wd = n.hour * 60 + n.minute, n.weekday()          # 周一 = 0 … 周日 = 6
-    if (m >= 20 * 60 and wd in (6, 0, 1, 2, 3)) or (m < 4 * 60 and wd in (0, 1, 2, 3, 4)):
+    m = n.hour * 60 + n.minute
+    td = osutil.is_trading_day(n.date())
+    if (m >= 20 * 60 and osutil.is_trading_day(n.date() + dt.timedelta(days=1))) or (m < 4 * 60 and td):
         return "夜盘"
-    if wd >= 5:
+    if not td:
         return "休市"
+    close_m = osutil.market_close_min(n.date())
     if 4 * 60 <= m < 9 * 60 + 30:
         return "盘前"
-    if 9 * 60 + 30 <= m < 16 * 60:
+    if 9 * 60 + 30 <= m < close_m:
         return "盘中"
-    if 16 * 60 <= m < 20 * 60:
+    if close_m <= m < 20 * 60:
         return "盘后"
     return "休市"
 

@@ -21,12 +21,14 @@ TAGS = ("计划内", "方向相反", "计划外", "没定计划")
 
 
 def et_today():
-    from zoneinfo import ZoneInfo
-    n = dt.datetime.now(ZoneInfo("America/New_York"))
+    import osutil
+    n = osutil.et_now()
     d = n.date()
-    if n.hour < 16:                       # 收盘前运行：复盘上一个交易日
+    if n.hour * 60 + n.minute < osutil.market_close_min(d):  # 收盘前运行：复盘上一个交易日
         d -= dt.timedelta(days=1)
-    while d.weekday() >= 5:
+    for _ in range(14):
+        if osutil.is_trading_day(d):
+            break
         d -= dt.timedelta(days=1)
     return d
 

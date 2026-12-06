@@ -144,7 +144,7 @@ def main():
             cfg = cfg_all()
             n = et_now()
             m = n.hour * 60 + n.minute
-            if n.weekday() >= 5:
+            if not osutil.is_trading_day(n.date()):
                 time.sleep(300)
                 continue
             if n.date() != day:                                   # 新的一天：清掉昨天的 1 分钟文件
@@ -158,7 +158,7 @@ def main():
                     premarket(cfg, codes_today())
                 time.sleep(30)
                 continue
-            if 570 <= m <= 961:
+            if osutil.market_open(n, end_min=osutil.market_close_min(n.date()) + 2):
                 new = codes_today()
                 if new != codes or feed is None or not feed.ok:
                     codes = new

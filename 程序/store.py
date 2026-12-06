@@ -29,6 +29,7 @@ def connect(path=None):
     p = Path(path) if path else DB_PATH
     p.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(str(p), timeout=10)
+    con.execute("PRAGMA journal_mode=WAL;")
     for s in SCHEMA:
         con.execute(s)
     return con

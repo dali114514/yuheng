@@ -363,7 +363,8 @@ async def auto_grok_loop(client):
             g = cfg.get("Grok盘前") or {}
             if g.get("启用") and g.get("API密钥"):
                 now = dt.datetime.now(ET)
-                if _due("grok", g.get("报告时间_美东") or "09:00", now, sent_on, window=900, weekday_ok=now.weekday() < 5):
+                if _due("grok", g.get("报告时间_美东") or "09:00", now, sent_on, window=900,
+                        weekday_ok=osutil.is_trading_day(now.date())):
                     try:
                         import grokscan
                         gday = (grokscan.load_cache().get("latest") or {}).get("day")
@@ -408,7 +409,7 @@ async def auto_night_loop(client):
             if a.get("启用"):
                 now = dt.datetime.now(ZoneInfo(a.get("时区") or "America/New_York"))
                 if _due("night", a.get("时间") or "04:10", now, sent_on, window=600,
-                        weekday_ok=now.astimezone(ET).weekday() < 5):
+                        weekday_ok=osutil.is_trading_day(now.astimezone(ET).date())):
                     sent_on = now.date()
                     job_mark("night", now.date())
                     async with NIGHT_LOCK:
@@ -536,7 +537,7 @@ async def auto_pack_loop(client):
             a = s.get("今日简报") or {"启用": True, "时间": "08:45"}
             now = dt.datetime.now(ET)
             due = _due("pack", a.get("时间") or "08:45", now, done, window=None,
-                       weekday_ok=a.get("启用", True) and now.weekday() < 5 and now.hour < 16)
+                       weekday_ok=a.get("启用", True) and osutil.is_trading_day(now.date()) and now.hour < 16)
             if due:
                 g = (cfg.get("Grok盘前") or {})
                 try:
@@ -571,7 +572,7 @@ async def auto_news_loop(client):
         try:
             now = dt.datetime.now(ET)
             m = now.hour * 60 + now.minute
-            due = now.weekday() < 5 and 240 <= m <= 1200 and time.time() - last >= 20 * 60
+            due = osutil.is_trading_day(now.date()) and 240 <= m <= 1200 and time.time() - last >= 20 * 60
             night = m >= 1320 and done_night != now.date()
             if due or night:
                 import news
@@ -702,7 +703,7 @@ async def do_review(msg, channel=None, send=True):
 async def do_backfill(msg):
     import history
     n = dt.datetime.now(ET)
-    slow = n.weekday() < 5 and 9.5 <= n.hour + n.minute / 60 < 16
+    slow = osutil.market_open(n)
     if REVIEW_LOCK.locked():
         await msg.reply("复盘或回填正在进行中，稍等一下。")
         return
@@ -743,7 +744,7 @@ async def auto_close_loop(client):
             if a.get("启用", True):
                 now = dt.datetime.now(ET)
                 due = _due("close", a.get("时间") or "16:20", now, sent_on, window=3 * 3600,
-                           weekday_ok=now.weekday() < 5 and time.time() >= next_try)
+                           weekday_ok=osutil.is_trading_day(now.date()) and time.time() >= next_try)
                 if due:
                     sent_on = now.date()
                     job_mark("close", now.date())
@@ -792,7 +793,7 @@ async def auto_brief_loop(client):
             a = s.get("自动快讯") or {}
             if a.get("启用"):
                 now = dt.datetime.now(ZoneInfo(a.get("时区") or "Australia/Sydney"))
-                us_day = now.astimezone(ET).weekday() < 5
+                us_day = osutil.is_trading_day(now.astimezone(ET).date())
                 if _due("brief", a.get("时间") or "01:00", now, sent_on, window=600,
                         weekday_ok=us_day or not a.get("只在美股交易日", True)):
                     sent_on = now.date()

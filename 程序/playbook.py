@@ -261,8 +261,9 @@ def live_options(codes, log=print):
     try:
         ft, ctx = mm.ft, mm.ctx
         now_et = dt.datetime.now(ZoneInfo("America/New_York"))
+        import osutil
         m_et = now_et.hour * 60 + now_et.minute
-        in_pre = now_et.weekday() < 5 and 240 <= m_et < 570
+        in_pre = osutil.is_trading_day(now_et.date()) and 240 <= m_et < 570
         def _fnum(v):
             try:
                 f = float(v)

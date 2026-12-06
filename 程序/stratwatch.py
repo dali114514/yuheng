@@ -174,11 +174,12 @@ def main():
             write_status(n.date(), {}, "已关闭（设置.json → 策略提醒 → 模式）")
             time.sleep(30)
             continue
-        if n.weekday() >= 5 or not (571 <= m <= 961):          # 9:31–16:01
+        close_m = osutil.market_close_min(n.date())
+        if not osutil.market_open(n, start_min=571, end_min=close_m + 2):          # 9:31–收盘后 1 分钟
             if feed is not None:
                 feed.close()
                 feed = None
-            write_status(today.session_day(n), {}, "周末休市" if n.weekday() >= 5 else ("等开盘（9:31 开始）" if m < 571 else "今天已收盘"))
+            write_status(today.session_day(n), {}, "休市" if not osutil.is_trading_day(n.date()) else ("等开盘（9:31 开始）" if m < 571 else "今天已收盘"))
             time.sleep(30)
             continue
         day = n.date()

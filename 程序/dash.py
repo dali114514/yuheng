@@ -58,8 +58,7 @@ et_now = osutil.et_now
 
 def market_open(n=None):
     n = n or et_now()
-    m = n.hour * 60 + n.minute
-    return n.weekday() < 5 and 570 <= m <= 961
+    return osutil.market_open(n, end_min=osutil.market_close_min(n.date()) + 2)
 
 
 # ================================================================ 名单

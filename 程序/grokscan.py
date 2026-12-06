@@ -89,12 +89,15 @@ def handle_of(url):
 
 
 def last_close(now=None):
+    import osutil
     now = (now or dt.datetime.now(ET)).astimezone(ET)
     d = now.date()
-    while True:
+    for _ in range(14):
         d -= dt.timedelta(days=1)
-        if d.weekday() < 5:
-            return dt.datetime.combine(d, dt.time(16, 0), ET)
+        if osutil.is_trading_day(d):
+            cm = osutil.market_close_min(d)
+            return dt.datetime.combine(d, dt.time(cm // 60, cm % 60), ET)
+    return dt.datetime.combine(d, dt.time(16, 0), ET)
 
 
 def _ctx():

@@ -34,10 +34,11 @@ def log(t):
 
 
 def wait_quiet():
+    import osutil
     while True:
         n = dt.datetime.now(ET)
         m = n.hour * 60 + n.minute
-        if n.weekday() >= 5 or not any(a <= m < b for a, b in QUIET):
+        if not osutil.is_trading_day(n.date()) or not any(a <= m < b for a, b in QUIET):
             return
         log("盘中 / 收盘复盘时段，暂停 5 分钟")
         time.sleep(300)

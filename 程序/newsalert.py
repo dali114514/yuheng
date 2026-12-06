@@ -73,7 +73,8 @@ def _hm(x):
 
 def in_window(s, now=None):
     now = now or dt.datetime.now(ET)
-    if s.get("只在工作日", True) and now.weekday() >= 5:
+    import osutil
+    if s.get("只在工作日", True) and not osutil.is_trading_day(now.date()):
         return False
     a, b = (s.get("时段_美东") or ["04:00", "20:00"])
     return _hm(a) <= now.hour * 60 + now.minute <= _hm(b)

@@ -71,8 +71,11 @@ def folder(day, make=True):
 
 
 def prev_weekday(d):
+    import osutil
     d = d - dt.timedelta(days=1)
-    while d.weekday() >= 5:
+    for _ in range(14):
+        if osutil.is_trading_day(d):
+            break
         d -= dt.timedelta(days=1)
     return d
 

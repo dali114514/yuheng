@@ -61,9 +61,12 @@ SCHEMA_NOTE = """纪律设置.json 字段：
 
 
 def session_day(n=None):
+    import osutil
     n = n or dt.datetime.now(ET)
-    d = n.date() + dt.timedelta(days=1 if n.hour >= 16 else 0)
-    while d.weekday() >= 5:
+    d = n.date() + dt.timedelta(days=1 if n.hour * 60 + n.minute >= osutil.market_close_min(n.date()) else 0)
+    for _ in range(14):
+        if osutil.is_trading_day(d):
+            break
         d += dt.timedelta(days=1)
     return d
 
@@ -123,8 +126,9 @@ def premarket_quotes(cfg):
         return {}, "K 线库还没有股票，无法取盘前行情"
     mm = stocks.Moomoo(cfg.get("moomoo") or {}, lambda *a, **k: None)
     out = {}
+    import osutil
     n = dt.datetime.now(ET)
-    before_open = session_day(n) > n.date() or n.weekday() >= 5 or n.hour * 60 + n.minute < 570
+    before_open = session_day(n) > n.date() or not osutil.is_trading_day(n.date()) or n.hour * 60 + n.minute < 570
     if not mm.ok:
         return out, "OpenD 没连上，没有盘前行情"
     try:

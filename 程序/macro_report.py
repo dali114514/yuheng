@@ -774,8 +774,10 @@ def build_doc(A, data, src, out_path, extra=None, stock_src="", top_lines=None):
     tp = doc.add_paragraph(style="Title")
     run_font(tp.add_run(f"玉衡5.0 日报 · v{version.get()}"))
     para(f"数据截至 {last_date}（最近交易日收盘 / 盘中最新）　·　生成于 {now:%Y-%m-%d %H:%M}", color=GREY, size=9)
-    if now.date() > last_date and now.weekday() >= 5:
-        para("今天是周末，数据为上一个交易日。", color=GREY, size=9)
+    import osutil
+    et_d = osutil.et_now().date()
+    if et_d > last_date and not osutil.is_trading_day(et_d):
+        para("今天休市，数据为上一个交易日。", color=GREY, size=9)
     kinds = [src[d["key"]]["kind"] for d in INDICATORS]
     parts = [f"{k} {kinds.count(k)} 个" for k in ("TradingView", "Yahoo", "模拟", "缺失") if kinds.count(k)]
     para("数据来源：" + "，".join(parts) + "（明细见文末「数据来源」）", color=GREY, size=9)

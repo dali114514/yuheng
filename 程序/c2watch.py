@@ -441,8 +441,8 @@ def main():
             continue
         n = et_now()
         m = n.hour * 60 + n.minute
-        if n.weekday() >= 5:
-            write_status(n.date(), "周末休市")
+        if not osutil.is_trading_day(n.date()):
+            write_status(n.date(), "休市")
             time.sleep(300)
             continue
         if 571 <= m <= 662:                                   # 9:31–11:02

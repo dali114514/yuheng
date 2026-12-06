@@ -56,7 +56,8 @@ def set_on(on):
 
 def in_window(s, now=None):
     now = (now or dt.datetime.now(ET)).astimezone(ET)
-    if now.weekday() >= 5:
+    import osutil
+    if not osutil.is_trading_day(now.date()):
         return False
     a, b = [dt.time(*map(int, x.split(":"))) for x in s["运行时段_美东"]]
     return a <= now.time() < b

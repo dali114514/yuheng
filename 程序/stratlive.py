@@ -48,8 +48,11 @@ def names():
 # ================================================================ 前一天的日线数据（ATR、昨收、昨高低、波动率）
 
 def _expected_prev(day):
+    import osutil
     d = pd.Timestamp(day) - pd.Timedelta(days=1)
-    while d.weekday() >= 5:
+    for _ in range(14):
+        if osutil.is_trading_day(d.date()):
+            break
         d -= pd.Timedelta(days=1)
     return str(d.date())
 

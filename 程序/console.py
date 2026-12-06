@@ -223,16 +223,20 @@ def _tail(path, n=400):
 
 def session_name(n=None):
     n = n or et_now()
-    t = n.hour + n.minute / 60
-    if n.weekday() >= 5:
-        return "周末休市"
-    if 4 <= t < 9.5:
+    m = n.hour * 60 + n.minute
+    td = osutil.is_trading_day(n.date())
+    if (m >= 1200 and osutil.is_trading_day(n.date() + dt.timedelta(days=1))) or (m < 240 and td):
+        return "夜盘"
+    if not td:
+        return "休市"
+    close_m = osutil.market_close_min(n.date())
+    if 240 <= m < 570:
         return "盘前"
-    if 9.5 <= t < 16:
+    if 570 <= m < close_m:
         return "盘中"
-    if 16 <= t < 20:
+    if close_m <= m < 1200:
         return "盘后"
-    return "夜盘"
+    return "休市"
 
 
 def status():

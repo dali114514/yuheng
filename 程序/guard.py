@@ -321,7 +321,7 @@ def main():
                 write_status(dict(day=str(day), at=f"{n:%H:%M}", note="今天还没有纪律设置（和 Claude 讨论定下后才有）"), events)
                 time.sleep(60)
                 continue
-            live = n.weekday() < 5 and 570 <= m < 960
+            live = osutil.market_open(n)
             deals, pnl, q = [], None, {}
             if live:
                 broker = broker or Broker(cfg)

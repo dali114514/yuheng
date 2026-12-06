@@ -392,3 +392,126 @@ def clip(s, n):
     """压缩空白并截断到 n 个字符。"""
     s = re.sub(r"\s+", " ", s or "").strip()
     return s if len(s) <= n else s[: n - 1] + "…"
+
+
+# ================================================================ 美股交易日历（moomoo 缓存 + 兜底）
+
+CAL_FILE = HERE / "data" / ".trading_days.json"
+_CAL_LOCK = threading.Lock()
+_CAL_MEM: dict[str, dict] = {}
+_CAL_FAIL_AT: dict[str, float] = {}
+
+
+def _parse_cal_entry(raw, year):
+    """兼容新版 {days, complete, fetched_at} 与旧版 {日期: 类型} 缓存格式。"""
+    if not isinstance(raw, dict) or not raw:
+        return None
+    if isinstance(raw.get("days"), dict):
+        days = {str(k)[:10]: str(v).upper() for k, v in raw["days"].items() if len(str(k)) >= 10}
+        fetched_at = float(raw.get("fetched_at") or 0.0)
+    else:
+        days = {str(k)[:10]: str(v).upper() for k, v in raw.items() if len(str(k)) >= 10}
+        fetched_at = 0.0
+    if not days:
+        return None
+    max_day = max(days)
+    complete = len(days) >= 240 and max_day >= f"{year}-12-20"
+    return {"days": days, "complete": complete, "max_day": max_day, "fetched_at": fetched_at}
+
+
+def _fetch_year_days(year, cfg=None):
+    """通过 moomoo request_trading_days 拉取整年美股交易日；返回 {YYYY-MM-DD: 'WHOLE'|'MORNING'|'AFTERNOON'} 或 None。"""
+    try:
+        import stocks
+        mm = stocks.Moomoo((cfg or load_cfg()).get("moomoo") or {}, lambda *a, **k: None)
+        if not mm.ok:
+            return None
+        try:
+            mkt = getattr(mm.ft, "TradeDateMarket", None)
+            us = getattr(mkt, "US", "US") if mkt is not None else "US"
+            ret, data = mm.ctx.request_trading_days(market=us, start=f"{year}-01-01", end=f"{year}-12-31")
+            if ret != mm.ft.RET_OK or data is None:
+                return None
+            out = {}
+            rows = data.to_dict("records") if hasattr(data, "to_dict") else list(data)
+            for r in rows:
+                t = str(r.get("time") or "")[:10]
+                if len(t) == 10:
+                    out[t] = str(r.get("trade_date_type") or "WHOLE").upper()
+            return out or None
+        finally:
+            mm.close()
+    except Exception:
+        return None
+
+
+def _year_calendar(year, cfg=None):
+    """读取某年的交易日缓存；全年完整结果长期复用，不完整年份 7 天刷新一次，失败 15 分钟后重试。"""
+    ys = str(year)
+    now_t = time.time()
+    cached = None
+    with _CAL_LOCK:
+        entry = _CAL_MEM.get(ys)
+        if entry is None:
+            disk = load_json(CAL_FILE)
+            entry = _parse_cal_entry(disk.get(ys), year)
+            if entry is not None:
+                _CAL_MEM[ys] = entry
+        if entry is not None:
+            if entry["complete"] or (entry["fetched_at"] and now_t - entry["fetched_at"] < 7 * 86400):
+                return entry
+            cached = entry
+        if now_t - _CAL_FAIL_AT.get(ys, 0.0) < 15 * 60:
+            return cached
+    fetched = _fetch_year_days(year, cfg)
+    with _CAL_LOCK:
+        if fetched:
+            max_day = max(fetched)
+            complete = len(fetched) >= 240 and max_day >= f"{year}-12-20"
+            entry = {"days": fetched, "complete": complete, "max_day": max_day, "fetched_at": time.time()}
+            _CAL_MEM[ys] = entry
+            disk = load_json(CAL_FILE)
+            disk[ys] = {"days": fetched, "complete": complete, "fetched_at": entry["fetched_at"]}
+            try:
+                save_json(CAL_FILE, disk)
+            except Exception:
+                pass
+            return entry
+        _CAL_FAIL_AT[ys] = time.time()
+        return cached
+
+
+def is_trading_day(d=None, cfg=None):
+    """美股交易日判断：优先用 moomoo 交易日历（含节假日），连不上或超出不完整年份缓存范围时退回周一到周五。"""
+    if d is None:
+        d = et_now().date()
+    elif isinstance(d, dt.datetime):
+        d = d.date()
+    entry = _year_calendar(d.year, cfg)
+    if entry is not None:
+        ds = d.isoformat()
+        if entry["complete"] or ds <= entry["max_day"]:
+            return ds in entry["days"]
+    return d.weekday() < 5
+
+
+def market_close_min(d=None, cfg=None):
+    """当天美股常规时段收盘分钟数：半日市（MORNING）为 780（13:00），其余 960（16:00）。"""
+    if d is None:
+        d = et_now().date()
+    elif isinstance(d, dt.datetime):
+        d = d.date()
+    entry = _year_calendar(d.year, cfg)
+    if entry is not None and entry["days"].get(d.isoformat()) == "MORNING":
+        return 780
+    return 960
+
+
+def market_open(now=None, cfg=None, start_min=570, end_min=None):
+    """当前是否在美股常规交易时段（默认 9:30 到当日收盘，含半日市）。"""
+    n = now or et_now()
+    if not is_trading_day(n.date(), cfg):
+        return False
+    m = n.hour * 60 + n.minute
+    close_m = market_close_min(n.date(), cfg) if end_min is None else end_min
+    return start_min <= m < close_m

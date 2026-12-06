@@ -40,6 +40,7 @@ def connect(path=None):
     p = Path(path) if path else DB_PATH
     p.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(str(p), timeout=20)
+    con.execute("PRAGMA journal_mode=WAL;")
     for t in TABLES.values():
         con.execute(f"""CREATE TABLE IF NOT EXISTS {t} (code TEXT, ts TEXT, open REAL, high REAL, low REAL,
                         close REAL, volume REAL, PRIMARY KEY (code, ts))""")
@@ -58,7 +59,11 @@ def save(con, freq, code, df):
 
 def load(code, freq, start=None, end=None, path=None):
     """读出 K 线：index = 时间（美东，K线结束时间），列 open/high/low/close/volume。"""
-    con = connect(path)
+    p = Path(path) if path else DB_PATH
+    if not p.exists():
+        return pd.DataFrame(columns=["open", "high", "low", "close", "volume"], index=pd.DatetimeIndex([], name="ts"))
+    import osutil
+    con = osutil.db_ro(p, timeout=20)
     try:
         q, a = f"SELECT ts, open, high, low, close, volume FROM {TABLES[freq]} WHERE code = ?", [code]
         if start:
@@ -191,6 +196,10 @@ def update(cfg, log=print, codes=None, backfill=False, freqs=("1d", "5m", "1m"),
                     os.replace(tmp_p, done_p)
             except Exception:
                 pass
+        try:
+            con.execute("PRAGMA wal_checkpoint(PASSIVE);")
+        except Exception:
+            pass
     finally:
         con.close()
         if own:

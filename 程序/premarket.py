@@ -51,15 +51,18 @@ def _dollar_volume(codes):
 
 
 def _market_state():
+    import osutil
     import today
-    from zoneinfo import ZoneInfo
-    n = dt.datetime.now(ZoneInfo("America/New_York"))
-    m, wd = n.hour * 60 + n.minute, n.weekday()
-    if (m >= 1200 and wd in (6, 0, 1, 2, 3)) or (m < 240 and wd in (0, 1, 2, 3, 4)):
+    n = osutil.et_now()
+    m = n.hour * 60 + n.minute
+    td = osutil.is_trading_day(n.date())
+    close_m = osutil.market_close_min(n.date())
+    overnight = (m >= 1200 and osutil.is_trading_day(n.date() + dt.timedelta(days=1))) or (m < 240 and td)
+    if overnight:
         return "夜盘"
-    if wd >= 5 or today.session_day(n) > n.date():
-        return "盘后" if wd < 5 and 960 <= m < 1200 else "休市"
-    return "盘前" if m < 570 else ("盘中" if m < 960 else "盘后")
+    if not td or today.session_day(n) > n.date():
+        return "盘后" if td and close_m <= m < 1200 else "休市"
+    return "盘前" if m < 570 else ("盘中" if m < close_m else "盘后")
 
 
 def build(live=True, max_age=60):
