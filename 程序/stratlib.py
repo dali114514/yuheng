@@ -407,10 +407,6 @@ def flip_rule(direction):
 
 # ================================================================ 策略定义
 
-def _g(x, i):
-    return x[i] is not None
-
-
 def s_buyhold(b):
     return machine(b, lambda i, p: 1)
 

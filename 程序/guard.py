@@ -18,9 +18,7 @@
 import datetime as dt
 import json
 import re
-import os
 import signal
-import subprocess
 import sys
 import time
 import traceback
@@ -35,7 +33,6 @@ import today   # noqa: E402
 ET = ZoneInfo("America/New_York")
 HOT = BASE / "数据" / "热数据"
 STATUS = HERE / "data" / ".guard_status.json"
-PID_FILE = HERE / ".guard.pid"
 LOG = BASE / "报告" / "纪律日志.txt"
 SCHEMA = """CREATE TABLE IF NOT EXISTS discipline_events (
     date TEXT, ts TEXT, kind TEXT, code TEXT, detail TEXT, PRIMARY KEY (date, kind, code, detail))"""
@@ -65,8 +62,19 @@ def popup(title, msg, critical=True):
     osutil.popup(title, msg, critical)
 
 
+_SEEN_DAY, _SEEN = None, set()
+
+
 def record(day, kind, code, detail):
     """记一次事件；同一天同一条只记一次。返回 True = 第一次（要提醒）。"""
+    global _SEEN_DAY
+    ds = str(day)
+    if ds != _SEEN_DAY:
+        _SEEN.clear()
+        _SEEN_DAY = ds
+    key = (ds, kind, code, detail)
+    if key in _SEEN:
+        return False
     try:
         import store
         con = store.connect()
@@ -74,11 +82,14 @@ def record(day, kind, code, detail):
             con.execute(SCHEMA)
             with con:
                 cur = con.execute("INSERT OR IGNORE INTO discipline_events VALUES (?,?,?,?,?)",
-                                  (str(day), dt.datetime.now().isoformat(timespec="seconds"), kind, code, detail))
+                                  (ds, dt.datetime.now().isoformat(timespec="seconds"), kind, code, detail))
+                _SEEN.add(key)
                 return cur.rowcount > 0
         finally:
             con.close()
-    except Exception:
+    except Exception as e:
+        _SEEN.add(key)
+        log(f"纪律事件写库失败：{e!r}")
         return True
 
 
@@ -201,7 +212,7 @@ def check(plan, deals, pnl, q, day, now):
         alerts.append(("超过笔数", "", f"今天已经开了 {n} 笔，上限 {mx} 笔", True))
     ml = lim.get("单日最大亏损_美元")
     if ml and pnl is not None and pnl <= -float(ml):
-        alerts.append(("到亏损上限", "", f"今日盈亏 ${pnl:,.0f}，已到单日上限 ${float(ml):,.0f}：今天停手", True))
+        alerts.append(("到亏损上限", "", f"今日盈亏 ${pnl:,.0f}（未扣手续费），已到单日上限 ${float(ml):,.0f}：今天停手", True))
     for w in plan["观察名单"]:
         x = q.get(w["代码"])
         if not x or not x["last"]:
@@ -256,8 +267,7 @@ def write_status(st, events):
 
 
 def main():
-    PID_FILE.write_text(str(os.getpid()))
-    signal.signal(signal.SIGTERM, lambda *_: (PID_FILE.unlink(missing_ok=True), sys.exit(0)))
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     log("纪律程序启动")
     broker, events, cur_day = None, [], None
     while True:
@@ -289,7 +299,8 @@ def main():
             alerts, st = check(plan, deals, pnl, q, day, n)
             for kind, code, detail, critical in alerts:
                 key = re.sub(r"[，（]?现价 [\d.,]+）?", "", detail)        # 同一个价位每天只提醒一次（不含现价，否则每分钟都算新的）
-                if record(day, kind, code, key if kind in ("到关键价位", "提醒", "到认错价") else kind + code + detail[:20]):
+                dedup = "到亏损上限" if kind == "到亏损上限" else (key if kind in ("到关键价位", "提醒", "到认错价") else kind + code + detail[:20])
+                if record(day, kind, code, dedup):
                     events.append(f"{n:%H:%M} {kind}：{detail}")
                     log(f"{kind}：{detail}")
                     if st["locked"]:

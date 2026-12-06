@@ -60,13 +60,6 @@ def _local_tz():
     return dt.datetime.now().astimezone().tzinfo
 
 
-def _fmt_time(t):
-    """本地时间（你的 Mac 时区）+ 美东时间。"""
-    loc = t.astimezone(_local_tz())
-    e = t.astimezone(ET)
-    return f"{loc:%m-%d %H:%M}（美东 {e:%H:%M}）"
-
-
 def _clip(s, n):
     s = re.sub(r"\s+", " ", s or "").strip()
     return s if len(s) <= n else s[: n - 1] + "…"
@@ -378,7 +371,7 @@ def build(cfg, log=lambda *a: None):
         by_stock, macro, flash_err = {}, [], type(e).__name__
 
     names = {w["code"]: w["name"] for w in watch}
-    today = dt.date.today()
+    today = now.astimezone(ET).date()
 
     # ---- 每只股票：涨跌 + 消息 + 财报
     rows = []

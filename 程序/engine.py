@@ -59,8 +59,6 @@ STEP = 5                                   # 每 5 分钟一个检查点
 NS = list(range(5, 386, STEP))             # 开盘后第 5、10 … 385 分钟（15:55）
 FEATS = ["ret", "vw", "r15", "r5", "gap", "rng", "pos", "rv", "q_ret", "q_vw"]
 WEIGHTS = np.array([1.5, 1.0, 1.0, 0.7, 0.7, 0.7, 0.5, 0.5, 1.0, 0.7])
-FEAT_CN = {"ret": "对开盘", "vw": "离 VWAP", "r15": "最近 15 分钟", "r5": "最近 5 分钟", "gap": "跳空", "rng": "今日振幅",
-           "pos": "在今日区间的位置（0 = 最低，1 = 最高）", "rv": "成交量比平时（对数）", "q_ret": "QQQ 对开盘", "q_vw": "QQQ 离 VWAP"}
 
 
 # ================================================================ 设置
@@ -703,11 +701,11 @@ def render(code, f, n, st, top, ctx, verdict, why, lv, s, cfg):
     lines = [f"# 盘感判断 · {code} · {f['t']:%Y-%m-%d %H:%M}（美东）", "",
              f"## 结论：{verdict}", ""]
     lines += [f"- {x}" for x in why] or []
-    if lv and verdict.startswith(("可以追", "等回")):
+    if lv and verdict.startswith(("可以追", "等回", "等反")):
         d = "多" if "多" in verdict else "空"
         lines += [f"- 衡量用的价位：现价约 {lv['entry']:.2f}，止损 {lv['stop']:.2f}（{risk} 倍 ATR），"
                   f"目标 {lv['target']:.2f}（{s['目标_R']}R）。这是统计用的尺子，实际按你的打法（C2 极值外止损）来"]
-        if verdict.startswith("等回"):
+        if verdict.startswith(("等回", "等反")):
             lines.append(f"- 等的位置：VWAP {f['vwap']:.2f} 附近出现确认组合（收盘越过前一根高点 / 吞没）再进；"
                          f"回踩时如果{'跌破' if d == '多' else '站上'} VWAP 后收不回来，这次就算了")
     # 现在
@@ -757,7 +755,7 @@ def render(code, f, n, st, top, ctx, verdict, why, lv, s, cfg):
                      + (f"；{code} 方向 {w.get('方向')}，认错价 {w.get('认错价')}" if w else f"；{code} 不在名单里"))
     # 什么情况说明错了
     lines += ["", "## 哪种情况说明判断错了", ""]
-    if verdict.startswith(("可以追", "等回")):
+    if verdict.startswith(("可以追", "等回", "等反")):
         d = "多" if "多" in verdict else "空"
         lines.append(f"- 价格碰到 {lv['stop']:.2f}（衡量用止损）就是错了，不要加仓摊平")
         lines.append(f"- {'跌回 VWAP 下方' if d == '多' else '站回 VWAP 上方'}并收稳 2–3 根：动能没了")
@@ -830,7 +828,7 @@ def evaluate_calls(day, cfg=None):
     cost = float(s["成本_R"])
     L = [f"盘感判断 {len(allr)} 次"]
     for v, rl, rs in allr:
-        if v.startswith("可以追") or v.startswith("等回"):
+        if v.startswith(("可以追", "等回", "等反")):
             r = (rl if "多" in v else rs)
             if r is not None:
                 L.append(f"{v}：之后照衡量尺子做 {r - cost:+.2f}R")

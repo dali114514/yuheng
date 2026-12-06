@@ -53,9 +53,11 @@ def _market_state():
     import today
     from zoneinfo import ZoneInfo
     n = dt.datetime.now(ZoneInfo("America/New_York"))
-    m = n.hour * 60 + n.minute
-    if n.weekday() >= 5 or today.session_day(n) > n.date():
-        return "盘后" if n.weekday() < 5 and m >= 960 else "休市"
+    m, wd = n.hour * 60 + n.minute, n.weekday()
+    if (m >= 1200 and wd in (6, 0, 1, 2, 3)) or (m < 240 and wd in (0, 1, 2, 3, 4)):
+        return "夜盘"
+    if wd >= 5 or today.session_day(n) > n.date():
+        return "盘后" if wd < 5 and 960 <= m < 1200 else "休市"
     return "盘前" if m < 570 else ("盘中" if m < 960 else "盘后")
 
 
@@ -113,10 +115,14 @@ def build(live=True, max_age=60):
     for c in codes:
         s = pm["stocks"][c]
         q = quotes.get(c) or {}
-        prev = q.get("prev")
-        if state == "盘前" or state == "休市":
+        if state in ("盘前", "休市", "夜盘"):
+            prev = q.get("prev")
             px = q.get("盘前") or q.get("夜盘") or None
+        elif state == "盘后":
+            prev = q.get("prev_close") or q.get("prev")
+            px = q.get("last") or None
         else:
+            prev = q.get("prev")
             px = q.get("last") or None
         chg = (px / prev - 1) * 100 if (px and prev) else None
         atr = s.get("atr") or None
