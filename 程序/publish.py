@@ -6,7 +6,7 @@
       arch -arm64 程序/.venv/bin/python 程序/publish.py
   它会：
     1. 把「白名单」里的文件复制到 项目文件夹/.发布仓库/（这个仓库的本地副本）；
-       只发代码、页面、标志、说明文档、研究报告；不发 设置.json、数据/、程序/data/、成交记录、日志、网站/、host_setup/、备份。
+       只发代码、页面、标志、说明文档（回测结论汇总在 回测结论.md）；不发 设置.json、数据/、程序/data/、报告/、成交记录、日志、网站/、host_setup/、备份。
     2. 去掉个人信息（内网 / Tailscale 地址、本机用户路径），设置.json 换成密钥全清空的 设置.example.json。
     3. 安全检查：设置.json 里的每个密钥、存储口令、常见令牌格式只要在待发布的文件里出现一次，就停下、什么都不推。
     4. 提交、打标签 v<版本号>、推送 main，并用 CHANGELOG 里这一版的说明发一个公开 Release。
@@ -38,7 +38,6 @@ INCLUDE = [
     "玉衡5.0.command", "修复App.command", "玉衡5.0.bat",
     "VERSION", "CHANGELOG.md", "CONTRIBUTING.md", "CLAUDE.md", "数据结构.md", "回测结论.md", "使用说明.txt", "Discord机器人使用说明.md",
     "数据/说明.md", "数据/Claude使用说明.md", "数据/基本纪律.md",
-    "报告/*回测*.md", "报告/开盘剧本统计_*.md", "报告/形态概率_*.md", "报告/功能测试和重复检查_*.md", "报告/AI泡沫周报_*.md",
 ]
 EXCLUDE_NAMES = {"publish_readme.md"}
 SECRET_KEY = re.compile(r"(ID|令牌|Webhook|密钥|口令|地址|项目名|token|key|secret|password)", re.I)
@@ -120,7 +119,7 @@ def collect():
     files = []
     for pat in INCLUDE:
         for f in sorted(ROOT.glob(pat)):
-            if f.is_file() and f.name not in EXCLUDE_NAMES and not f.name.startswith(".") and "周报_" != f.name[:3]:
+            if f.is_file() and f.name not in EXCLUDE_NAMES and not f.name.startswith("."):
                 files.append(f)
     return files
 
