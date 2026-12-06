@@ -229,7 +229,8 @@ def build_site(docx_path, s):
 
     # 只保留最近 N 份
     reports = sorted(rdir.glob("*.html"), reverse=True)
-    for old in reports[int(s.get("保留报告份数", 60)):]:
+    keep = max(1, int(s.get("保留报告份数") or 60))
+    for old in reports[keep:]:
         old.unlink()
     reports = sorted(rdir.glob("*.html"), reverse=True)
 
@@ -282,15 +283,16 @@ def deploy(s, log=print):
                PATH=os.path.dirname(npx) + os.pathsep + os.environ.get("PATH", ""), WRANGLER_SEND_METRICS="false")
     base = [npx, "--yes", "wrangler@4"]
     marker = HERE / ".pages_project"
-    if not marker.exists() or marker.read_text().strip() != name:
+    if not marker.exists() or marker.read_text(encoding="utf-8").strip() != name:
         r = subprocess.run(base + ["pages", "project", "create", name, "--production-branch", "main"],
-                           env=env, capture_output=True, text=True, timeout=300)
+                           env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
         if r.returncode == 0 or "already exists" in (r.stdout + r.stderr).lower():
-            marker.write_text(name)
+            marker.write_text(name, encoding="utf-8")
         else:
             raise RuntimeError("创建网站项目失败：\n" + (r.stderr or r.stdout)[-1500:])
     r = subprocess.run(base + ["pages", "deploy", str(SITE), "--project-name", name, "--branch", "main",
-                               "--commit-dirty=true"], env=env, capture_output=True, text=True, timeout=600)
+                               "--commit-dirty=true"], env=env, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=600)
     if r.returncode != 0:
         raise RuntimeError("上传网站失败：\n" + (r.stderr or r.stdout)[-1500:])
     return site_url(s)

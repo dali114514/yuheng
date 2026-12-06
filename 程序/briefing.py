@@ -378,7 +378,7 @@ def build(cfg, log=lambda *a: None):
         by_stock, macro, flash_err = {}, [], type(e).__name__
 
     names = {w["code"]: w["name"] for w in watch}
-    today = dt.date.today()
+    today = now.astimezone(ET).date()
 
     # ---- 每只股票：涨跌 + 消息 + 财报
     rows = []
