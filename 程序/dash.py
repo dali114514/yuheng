@@ -898,12 +898,34 @@ def ts_url():
     return url
 
 
+def _host_ok(host_hdr):
+    """防 DNS 重绑定：只认本机地址；开了共享时，再认 Tailscale IP 和 .ts.net 机器名。"""
+    if not host_hdr or any(ch in host_hdr for ch in ("@", "/", "\\", " ", "\t", "\r", "\n")):
+        return False
+    try:
+        from urllib.parse import urlsplit
+        h = (urlsplit("//" + host_hdr).hostname or "").lower()
+    except Exception:
+        return False
+    if h in ("127.0.0.1", "localhost", "::1"):
+        return True
+    if not share_on():
+        return False
+    if h.endswith(".ts.net"):
+        return True
+    try:
+        a = ipaddress.ip_address(h.split("%")[0])
+        return any(a in n for n in TS_NETS)
+    except Exception:
+        return False
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
     def _ok(self):
-        if allowed(self.client_address[0]):
+        if allowed(self.client_address[0]) and _host_ok(self.headers.get("Host")):
             return True
         self._send(403, {"error": "只对本机和 Tailscale 共享的设备开放"})
         return False
@@ -918,6 +940,7 @@ class H(BaseHTTPRequestHandler):
         b = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False, default=lambda x: None if x != x else str(x)).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(b)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(b)
@@ -936,8 +959,9 @@ class H(BaseHTTPRequestHandler):
                            "text/css; charset=utf-8" if u.path.endswith(".css") else "application/javascript; charset=utf-8")
             elif u.path.startswith("/brand/"):          # 玉衡标志素材（只认 brand 目录下的文件名）
                 name = u.path.removeprefix("/brand/")
-                f = HERE / "brand" / name
-                if "/" in name or ".." in name or not f.is_file():
+                brand = (HERE / "brand").resolve()
+                f = (brand / name).resolve()
+                if "/" in name or "\\" in name or ".." in name or f.parent != brand or not f.is_file():
                     return self._send(404, {"error": "not found"})
                 self._send(200, f.read_bytes(), "image/png" if name.endswith(".png") else "image/x-icon")
             elif u.path == "/api/version":
@@ -990,6 +1014,8 @@ class H(BaseHTTPRequestHandler):
                 except ValueError as e:
                     return self._send(400, {"error": str(e)})
             if self.path == "/api/watch":
+                if not self._local():
+                    return self._send(403, {"error": "只能在本机改观察名单"})
                 import today
                 return self._send(200, {"watch": set_watch(today.session_day(), d.get("codes") or [])})
             self._send(404, {"error": "not found"})
