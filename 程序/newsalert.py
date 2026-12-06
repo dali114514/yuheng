@@ -9,7 +9,7 @@
   附带：涉及股票现在的价格和涨跌（读 moomoo 快照，盘前用盘前价；OpenD 没开就不附）。
   不重复：推过的记在 程序/data/.news_alert_seen.json；只推最近 15 分钟内发生的（重启不会把旧新闻刷一遍）。
   不刷屏：每 10 分钟最多推「每10分钟最多条数」条，同一轮同一只股票的几条合成一条。
-  设置：设置.json → 重大新闻推送（第一次运行会写入默认值）。只读，不下单。
+  设置：设置.json → 重大新闻推送（未配置时使用默认值，不自动写回文件）。只读，不下单。
 
   手动看今天哪些会被推（不发送）：arch -arm64 程序/.venv/bin/python 程序/newsalert.py --test [小时数]
 """
@@ -56,14 +56,11 @@ US_WORDS = ["美国", "美联储", "鲍威尔", "FOMC", "美股", "美债", "美
 
 
 def settings(cfg=None):
-    p = BASE / "设置.json"
     if cfg is None:
-        cfg = json.loads(p.read_text(encoding="utf-8"))
-    if "重大新闻推送" not in cfg:                    # 第一次：写入默认值（json 读写，不碰其他字段）
-        full = json.loads(p.read_text(encoding="utf-8"))
-        full["重大新闻推送"] = DEFAULTS
-        p.write_text(json.dumps(full, ensure_ascii=False, indent=2), encoding="utf-8")
-        cfg = full
+        try:
+            cfg = json.loads((BASE / "设置.json").read_text(encoding="utf-8"))
+        except Exception:
+            cfg = {}
     s = dict(DEFAULTS)
     s.update(cfg.get("重大新闻推送") or {})
     return s

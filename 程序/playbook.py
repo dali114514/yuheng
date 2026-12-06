@@ -34,7 +34,7 @@ BASE = HERE.parent
 LIB = HERE / "data" / "策略库"
 sys.path.insert(0, str(HERE))
 
-# 设置.json 里没有「预案」时用这些（第一次运行会写进 设置.json，之后改那边）
+# 设置.json 里没有「预案」时使用以下默认值（只读，不自动写回 设置.json）
 DEFAULTS = {
     "说明": "今日预案（playbook.py）的参数。挑策略的门槛越低，挑出来的越可能是运气；行情风险只能比纪律设置的基本限制更严。改了要在下面「修改记录」里写理由。",
     "大盘看哪只": "QQQ",
@@ -64,11 +64,11 @@ def _ver():
 
 def settings():
     p = BASE / "设置.json"
-    cfg = json.loads(p.read_text(encoding="utf-8"))
-    if "预案" not in cfg:                       # 第一次：把默认值写进 设置.json（用 json 读写，不碰其他字段）
-        cfg["预案"] = DEFAULTS
-        p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-    s = cfg["预案"]
+    try:
+        cfg = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        cfg = {}
+    s = dict(cfg.get("预案") or {})
     for k, v in DEFAULTS.items():
         s.setdefault(k, v)
     return s

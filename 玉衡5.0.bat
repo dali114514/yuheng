@@ -7,11 +7,14 @@ set "VENV=程序\.venv"
 rem 玉衡5.0（Windows）：双击运行。第一次会建 Python 环境、装依赖；之后直接打开控制台（浏览器 http://127.0.0.1:8760）。
 if not exist "%VENV%\Scripts\python.exe" (
   echo 首次运行：正在准备 Python 环境（约 1-2 分钟，只需一次）……
-  where py >nul 2>nul
+  py -3 -c "import sys; sys.exit(sys.version_info < (3, 10))" >nul 2>nul
   if not errorlevel 1 (
     py -3 -m venv "%VENV%"
   ) else (
-    python -m venv "%VENV%"
+    python -c "import sys; sys.exit(sys.version_info < (3, 10))" >nul 2>nul
+    if not errorlevel 1 (
+      python -m venv "%VENV%"
+    )
   )
 )
 if not exist "%VENV%\Scripts\python.exe" (
