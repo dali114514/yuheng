@@ -230,6 +230,7 @@ function pick(c){
     $("bGo").disabled = false; setBtns(); draw(); return; }
   if (!(phase === "watch" || phase === "setup")) return;
   if (c === "不做") { skip(); return; }
+  if (isStep() && !inZone(lastBar().t)) return;
   if (phase === "setup" && call === c) { call = null; stop = null; target = null; phase = "watch"; }   // 再点一次 = 取消
   else { call = c; stop = null; target = null; phase = "setup"; hint("在图上点止损、再点目标（可不点），然后「确认入场」。再点一次同一个方向按钮 = 取消，继续往后翻。"); }
   setBtns(); draw();
@@ -251,8 +252,14 @@ async function load(){
   $("bGo").disabled = true; $("bGo").style.display = ""; $("bNext").style.display = "none"; $("result").style.display = "none";
   ["bL","bS","bN"].forEach(id => $(id).disabled = false);
   hint(MODE === "judge" ? HINT_J : MODE === "c2" ? HINT_C : HINT_S);
-  const r = await fetch("/api/new?mode=" + MODE).then(r => r.json());
-  busy = false;
+  let r;
+  try {
+    r = await fetch("/api/new?mode=" + MODE).then(r => r.json());
+  } catch (e) {
+    r = {error: "连不上盘感训练程序"};
+  } finally {
+    busy = false;
+  }
   if (r.error) { Q = null; draw(); hint(r.error); $("hint").className = "hint err"; return; }
   Q = r; setBtns(); size(); showStats();
 }
@@ -270,7 +277,7 @@ async function stepNext(){
   seen.push(r.bar); setBtns(); draw();
   const z = inZone(r.bar.t);
   if (!z) hint(`${r.bar.t} 不在 Kill Zone（浅蓝底色）里，不能入场，继续往后翻。`);
-  else if (!$("hint").textContent.startsWith("在图上")) hint(HINT_S);
+  else if (!$("hint").textContent.startsWith("在图上")) hint(MODE === "c2" ? HINT_C : HINT_S);
   if (r.left === 0) { hint("这是当天最后一根了。现在不入场就算不做。"); }
 }
 function checkHit(){            // 入场后一根根看：碰到止损 / 目标（或到收盘）就揭晓
@@ -281,9 +288,15 @@ function checkHit(){            // 入场后一根根看：碰到止损 / 目标
 
 async function submitStep(c){
   busy = true;
-  const r = await fetch("/api/answer_step", {method: "POST", headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({id: Q.id, call: c, stop, target})}).then(r => r.json());
-  busy = false;
+  let r;
+  try {
+    r = await fetch("/api/answer_step", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({id: Q.id, call: c, stop, target})}).then(r => r.json());
+  } catch (e) {
+    r = {error: "连不上盘感训练程序"};
+  } finally {
+    busy = false;
+  }
   if (r.error) { hint(r.error); return null; }
   return r;
 }
@@ -331,9 +344,15 @@ function finish(){
 async function go(){
   if (isStep()) { enter(); return; }
   if (!Q || A || !call || busy) return; busy = true;
-  const r = await fetch("/api/answer", {method: "POST", headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({id: Q.id, call, stop, target})}).then(r => r.json());
-  busy = false;
+  let r;
+  try {
+    r = await fetch("/api/answer", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({id: Q.id, call, stop, target})}).then(r => r.json());
+  } catch (e) {
+    r = {error: "连不上盘感训练程序"};
+  } finally {
+    busy = false;
+  }
   if (r.error) { hint(r.error); return; }
   A = r; stop = r.stop; target = r.target; draw();
   $("bGo").style.display = "none"; $("bNext").style.display = "";

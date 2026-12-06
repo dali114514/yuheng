@@ -13,7 +13,6 @@ Reddit 散户监测（盘前，像盘中监测一样开着盯，有异动才提�
 import datetime as dt
 import json
 import re
-import ssl
 import sys
 import time
 import urllib.request
@@ -64,23 +63,19 @@ def in_window(s, now=None):
 
 
 def _ctx():
-    try:
-        import certifi
-        return ssl.create_default_context(cafile=certifi.where())
-    except Exception:
-        return ssl.create_default_context()
+    import osutil
+    return osutil.ssl_ctx()
 
 
 def load_cache():
-    try:
-        return json.loads(CACHE.read_text(encoding="utf-8"))
-    except Exception:
-        return {}
+    import osutil
+    return osutil.load_json(CACHE)
 
 
 def save_cache(c):
     try:
-        CACHE.write_text(json.dumps(c, ensure_ascii=False, default=str), encoding="utf-8")
+        import osutil
+        osutil.save_json(CACHE, c, default=str)
     except Exception:
         pass
 

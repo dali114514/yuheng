@@ -30,7 +30,6 @@ from __future__ import annotations
 import datetime as dt
 import json
 import math
-import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -131,7 +130,8 @@ def load_1m(code):
     for path in (DB_LONG, DB):
         if not path.exists():
             continue
-        con = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
+        import osutil
+        con = osutil.db_ro(path)
         try:
             parts.append(pd.read_sql_query(q, con, params=(code,)))
         finally:
@@ -182,7 +182,8 @@ def daily_regimes():
 # ================================================================ 入场信号（每条策略当天第一个）
 
 def _vwap(h, l, c, v):
-    return np.cumsum((h + l + c) / 3 * v) / np.maximum(np.cumsum(v), 1e-9)
+    import c2
+    return c2.vwap(h, l, c, v)
 
 
 
@@ -469,8 +470,11 @@ GAP_IDS = [g for g, _ in GAPS]
 EXIT_IDX = {k: j for j, k in enumerate(EXITS)}
 
 
-def _gap_class(gap):
+def gap_class(gap):
     return "big_down" if gap <= -0.75 else "down" if gap <= -0.25 else "big_up" if gap >= 0.75 else "up" if gap >= 0.25 else "flat"
+
+
+_gap_class = gap_class
 
 
 def run_symbol(code, regimes=None, log=print):
@@ -619,7 +623,8 @@ def all_codes():
     codes = set()
     for path in (DB_LONG, DB):
         if path.exists():
-            con = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
+            import osutil
+            con = osutil.db_ro(path)
             try:
                 codes |= {r[0] for r in con.execute("SELECT DISTINCT code FROM bars_1m")}
             finally:

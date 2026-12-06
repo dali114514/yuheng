@@ -132,9 +132,9 @@ def walk(o, h, l, c, k0, e, stop, tgt, end):
         return end - 1, c[end - 1]
     if s <= t:
         k = k0 + s
-        return k, (o[k] if (k > k0 and o[k] < stop) else stop)
+        return k, (o[k] if o[k] < stop else stop)
     k = k0 + t
-    return k, (o[k] if (k > k0 and o[k] > tgt) else tgt)
+    return k, (o[k] if o[k] > tgt else tgt)
 
 
 def opt_ret(tmin, e, x, px_in, px_out, d, iv):
@@ -226,6 +226,8 @@ def run_dir(df, dinfo, d, tf, rng):
                         fill = None
                         for q in range(e, lim_end):
                             if tmin[q] - 1 > LAST_ALL:
+                                break
+                            if o[q] >= ext_lh:
                                 break
                             if l[q] <= p:
                                 fill = q

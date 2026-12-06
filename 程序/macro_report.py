@@ -89,7 +89,6 @@ DEFAULT_CONFIG = {
             "Webhook地址": "",
             "钉钉加签密钥": "",
             "推送报告摘要": True,
-            "推送盘中提醒": True,
             "说明": "类型填：企业微信 / 飞书 / 钉钉 / Slack / Discord 之一；不需要推送就留空。"
         }
     },
@@ -112,14 +111,6 @@ DEFAULT_CONFIG = {
 
 # ---------------------------------------------------------------- 配置
 
-def _ver():
-    """当前版本号（项目根目录 VERSION）。"""
-    try:
-        import version
-        return version.get()
-    except Exception:
-        return "?"
-
 def load_config():
     def merge(default, user):
         out = dict(default)
@@ -130,18 +121,13 @@ def load_config():
                 out[k] = v
         return out
 
-    user, broken = {}, False
+    user = {}
     if CONFIG_PATH.exists():
         try:
             user = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
         except Exception:
-            broken = True
             print("⚠ 设置.json 格式有误，本次使用默认设置（文件未改动）。")
-    cfg = merge(DEFAULT_CONFIG, user)
-    # 文件不存在，或旧版本缺少新设置项时，写回补全后的设置（格式错误时不覆盖）
-    if not broken and (not CONFIG_PATH.exists() or cfg != user):
-        CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-    return cfg
+    return merge(DEFAULT_CONFIG, user)
 
 
 # ---------------------------------------------------------------- 数据：Yahoo
@@ -784,8 +770,9 @@ def build_doc(A, data, src, out_path, extra=None, stock_src="", top_lines=None):
     now = dt.datetime.now()
 
     # 标题
+    import version
     tp = doc.add_paragraph(style="Title")
-    run_font(tp.add_run(f"玉衡5.0 日报 · v{_ver()}"))
+    run_font(tp.add_run(f"玉衡5.0 日报 · v{version.get()}"))
     para(f"数据截至 {last_date}（最近交易日收盘 / 盘中最新）　·　生成于 {now:%Y-%m-%d %H:%M}", color=GREY, size=9)
     if now.date() > last_date and now.weekday() >= 5:
         para("今天是周末，数据为上一个交易日。", color=GREY, size=9)
@@ -828,7 +815,7 @@ def build_doc(A, data, src, out_path, extra=None, stock_src="", top_lines=None):
                      f"{s['vs_ma20']:+.1f}%", f"{s['pctile']:.0f}%", state])
         day_risk = sgn(s["c1"]) * d["risk"]
         c_day = RED if day_risk > 0 else (GREEN if day_risk < 0 else None)
-        c_state = RED if "突破" in state else (ORANGE if "临近" in state else None)
+        c_state = RED if ("突破" in state or "跌破" in state) else (ORANGE if "临近" in state else None)
         cols.append([None, None, c_day, None, None, None, None, c_state])
     table(["指标", "最新", "1日", "5日", "20日", "相对MA20", "1年分位", "状态"], rows,
           widths=[3.6, 1.9, 1.7, 1.7, 1.7, 1.9, 1.6, 2.6], colors=cols)
@@ -915,8 +902,9 @@ def build_doc(A, data, src, out_path, extra=None, stock_src="", top_lines=None):
 
 # ---------------------------------------------------------------- 主程序
 def main():
+    import version
     print("=" * 46)
-    print(f"  玉衡5.0 v{_ver()}：正在拉取数据……")
+    print(f"  玉衡5.0 v{version.get()}：正在拉取数据……")
     print("=" * 46)
     cfg = load_config()
     REPORT_DIR.mkdir(parents=True, exist_ok=True)

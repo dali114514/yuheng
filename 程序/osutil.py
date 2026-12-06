@@ -9,18 +9,26 @@
 """
 from __future__ import annotations
 
+import datetime as dt
+import json
 import os
 import re
 import signal
+import socket
+import sqlite3
+import ssl
 import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 IS_MAC = sys.platform == "darwin"
 IS_WIN = sys.platform.startswith("win")
 HERE = Path(__file__).resolve().parent
+BASE = HERE.parent
+ET = ZoneInfo("America/New_York")
 SOUND = HERE / "sounds" / "alert.mp3"
 
 try:
@@ -279,8 +287,9 @@ def popup(title, msg, critical=True, sound=None):
                           "end tell"]
                 args = ["osascript", "-e", "on run argv"] + sum([["-e", x] for x in script], []) + ["-e", "end run", title, msg]
                 subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            t = msg.replace('"', "'")[:200]
-            subprocess.Popen(["osascript", "-e", f'display notification "{t}" with title "{title}"'],
+            subprocess.Popen(["osascript", "-e", "on run argv",
+                              "-e", "display notification (item 2 of argv) with title (item 1 of argv)",
+                              "-e", "end run", title, msg[:200]],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         elif IS_WIN:
             if critical:
@@ -295,3 +304,91 @@ def popup(title, msg, critical=True, sound=None):
     print(f"[{'弹窗' if critical else '通知'}] {title}：{msg}", flush=True)
     if sound:
         play_sound()
+
+
+# ================================================================ 通用小工具
+
+def et_now():
+    """美东当前时间。"""
+    return dt.datetime.now(ET)
+
+
+def load_cfg(base=None):
+    """纯读取 设置.json（绝不写回文件）；缺文件或格式错返回 {}。"""
+    try:
+        return json.loads(((Path(base) if base else BASE) / "设置.json").read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def hm_to_min(s):
+    """'09:30' → 570（从午夜算起的分钟数）。"""
+    h, m = str(s).split(":")
+    return int(h) * 60 + int(m)
+
+
+def db_ro(path, timeout=20):
+    """以只读方式打开 SQLite 数据库。"""
+    return sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=timeout)
+
+
+def ssl_ctx():
+    """带 certifi 根证书的 HTTPS 上下文。"""
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return ssl.create_default_context()
+
+
+def load_json(path, default=None):
+    """读取 JSON 文件；失败返回 default（默认 {}）。"""
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except Exception:
+        return {} if default is None else default
+
+
+SCHEME_NAMES = {"one": "只做 1 张", "risk100": "每笔风险 $100", "risk200": "每笔风险 $200", "risk300": "每笔风险 $300",
+                "pyramid": "金字塔加仓", "scale": "分批出场", "roll": "广撒网滚仓"}
+
+
+def save_json(path, obj, default=None):
+    """原子写入 JSON 文件（自动建父目录）。"""
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(obj, ensure_ascii=False, indent=2, default=default)
+    tmp = p.with_name(f".{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, p)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+def num(x):
+    """安全转成 float；NaN 或转换失败返回 0.0。"""
+    try:
+        v = float(x)
+        return v if v == v else 0.0
+    except Exception:
+        return 0.0
+
+
+def port_open(host, port, timeout=1.5):
+    """TCP 端口是否可连。"""
+    try:
+        with socket.create_connection((host, int(port)), timeout=timeout):
+            return True
+    except Exception:
+        return False
+
+
+def clip(s, n):
+    """压缩空白并截断到 n 个字符。"""
+    s = re.sub(r"\s+", " ", s or "").strip()
+    return s if len(s) <= n else s[: n - 1] + "…"

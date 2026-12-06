@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-import os
 import signal
 import sys
 import time
@@ -23,27 +22,18 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 BASE = HERE.parent
 sys.path.insert(0, str(HERE))
+import osutil        # noqa: E402
 import stratlive as S  # noqa: E402
 
 DATA = HERE / "data"
 STATUS = DATA / ".strat_status.json"
 SENT = DATA / ".stratwatch_sent.json"
-PID_FILE = HERE / ".stratwatch.pid"
 HOT = BASE / "数据" / "热数据"
 POPUP_KINDS = {"入场", "出场", "加仓", "走一半", "砍", "熔断", "不做"}
 FRESH_MIN = 3                      # 只弹最近 3 分钟内发生的（中途重启时，老的只记下、不补弹）
 
-
-def cfg_all():
-    try:
-        return json.loads((BASE / "设置.json").read_text(encoding="utf-8"))
-    except Exception:
-        return {}
-
-
-def et_now():
-    from zoneinfo import ZoneInfo
-    return dt.datetime.now(ZoneInfo("America/New_York"))
+cfg_all = osutil.load_cfg
+et_now = osutil.et_now
 
 
 def log(t):
@@ -170,12 +160,7 @@ def scan_once(feed, day, now, sent, popups_on):
 
 
 def main():
-    PID_FILE.write_text(str(os.getpid()))
-
-    def bye(*_):
-        PID_FILE.unlink(missing_ok=True)
-        sys.exit(0)
-    signal.signal(signal.SIGTERM, bye)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     log("策略提醒启动")
     feed, feed_codes = None, None
     import c2watch

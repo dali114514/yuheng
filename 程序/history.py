@@ -22,8 +22,7 @@ ALWAYS = ["QQQ", "SPY", "SOXX", "XLK", "SMH"]
 # 每天追加：往前取几天（周末 / 假期 / 某天没跑都能补上）
 DAILY_DAYS = {"1m": 4, "5m": 7, "1d": 30}
 # 回填：moomoo 能给多少给多少，最多这么久
-BACKFILL_DAYS = {"1m": 30, "5m": 365, "1d": 3650}
-BACKFILL_1M_BIG = 365        # 研究名单里的股票，1 分钟K补到一年（只取常规时段；冷数据和 C1/C2 打法用）
+BACKFILL_DAYS = {"1m": 365, "5m": 365, "1d": 3650}
 
 
 def big_list():
@@ -73,17 +72,6 @@ def load(code, freq, start=None, end=None, path=None):
         con.close()
     df.index = pd.to_datetime(df.pop("ts"))
     return df
-
-
-def coverage(path=None):
-    con = connect(path)
-    try:
-        out = {}
-        for f, t in TABLES.items():
-            out[f] = con.execute(f"SELECT COUNT(DISTINCT code), COUNT(*), MIN(ts), MAX(ts) FROM {t}").fetchone()
-        return out
-    finally:
-        con.close()
 
 
 def _first_ts(con, freq, code):
@@ -136,11 +124,7 @@ def fetch(mm, code, freq, start, end, pause=0.55, ext=True):
 
 
 def research_list(cfg, mm, log):
-    try:
-        import workflow
-        lst = [str(x).strip().upper() for x in (workflow.load().get("研究名单") or []) if str(x).strip()]
-    except Exception:
-        lst = []
+    lst = [str(x).strip().upper() for x in ((cfg or {}).get("工作流") or {}).get("研究名单") or [] if str(x).strip()]
     if not lst:
         w = mm.watchlist((cfg.get("moomoo") or {}).get("自选分组", "全部")) if mm and mm.ok else None
         lst = [x["code"] for x in (w or [])]
@@ -171,32 +155,42 @@ def update(cfg, log=print, codes=None, backfill=False, freqs=("1d", "5m", "1m"),
         codes = codes or research_list(cfg, mm, log)
         today = dt.date.today() + dt.timedelta(days=1)
         pause = 1.6 if slow else 0.55
-        big = big_list()
         jobs = [(f, code) for f in freqs for code in codes] if backfill else [(f, code) for code in codes for f in freqs]
         for j, (f, code) in enumerate(jobs):          # 回填时先把所有股票的日线补完，再补 5 分钟、1 分钟
-            if True:
-                days = DAILY_DAYS[f]
-                start, end, ext = today - dt.timedelta(days=days), today, True
-                if not backfill:                       # 程序几天没开：从上次入库那天起补，不只补最近几天
-                    last = _last_ts(con, f, code)
-                    if last:
-                        since = max(dt.date.fromisoformat(last[:10]), today - dt.timedelta(days=GAP_FILL_MAX[f]))
-                        start = min(start, since)
-                if backfill:
-                    first = _first_ts(con, f, code)
-                    span = BACKFILL_1M_BIG if f == "1m" else BACKFILL_DAYS[f]   # 1 分钟K：研究名单全部补一年
-                    want = today - dt.timedelta(days=span)
-                    if first is None or first[:10] > str(want + dt.timedelta(days=7)):
-                        start = want
-                        if f == "1m" and first is not None:   # 已有最近一段：只补更早的部分，常规时段
-                            end, ext = dt.date.fromisoformat(first[:10]), False
-                df, err = fetch(mm, code, f, start, end, pause=pause, ext=ext)
-                if err:
-                    errs.append(f"{code} {f}：{err[:60]}")
-                    continue
-                added[f] += save(con, f, code, df)
+            days = DAILY_DAYS[f]
+            start, end, ext = today - dt.timedelta(days=days), today, True
+            if not backfill:                       # 程序几天没开：从上次入库那天起补，不只补最近几天
+                last = _last_ts(con, f, code)
+                if last:
+                    since = max(dt.date.fromisoformat(last[:10]), today - dt.timedelta(days=GAP_FILL_MAX[f]))
+                    start = min(start, since)
+            if backfill:
+                first = _first_ts(con, f, code)
+                span = BACKFILL_DAYS[f]            # 1 分钟K：研究名单全部补一年
+                want = today - dt.timedelta(days=span)
+                if first is None or first[:10] > str(want + dt.timedelta(days=7)):
+                    start = want
+                    if f == "1m" and first is not None:   # 已有最近一段：只补更早的部分，常规时段
+                        end, ext = dt.date.fromisoformat(first[:10]), False
+            df, err = fetch(mm, code, f, start, end, pause=pause, ext=ext)
+            if err:
+                errs.append(f"{code} {f}：{err[:60]}")
+                continue
+            added[f] += save(con, f, code, df)
             if backfill and log:
                 log(f"  · 回填 {j + 1}/{len(jobs)} {code} {f}")
+        if not backfill and added.get("1m", 0) > 0:
+            try:
+                import json
+                import os
+                r = con.execute("SELECT MAX(substr(ts,1,10)) FROM bars_1m WHERE code='QQQ'").fetchone()
+                if r and r[0]:
+                    done_p = DB_PATH.parent / ".history_done.json"
+                    tmp_p = done_p.with_name(f".history_done.{os.getpid()}.tmp")
+                    tmp_p.write_text(json.dumps({"day": r[0], "at": time.time()}, ensure_ascii=False), encoding="utf-8")
+                    os.replace(tmp_p, done_p)
+            except Exception:
+                pass
     finally:
         con.close()
         if own:
