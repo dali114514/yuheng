@@ -284,7 +284,7 @@ def build_stats(codes=None, log=print, path=None, cfg=None):
             for frame, (t0, t1, hz) in WIN.items():
                 bb = b if frame == "1分钟" else to5(b)
                 qq = q if frame == "1分钟" else to5(q)
-                if bb is None or len(bb) < 20:
+                if bb is None or len(bb) < 20 or qq is None or not len(qq):
                     continue
                 o, h, l, c, v = (bb[x].values.astype(float) for x in ("open", "high", "low", "close", "volume"))
                 t = bb.index.hour * 60 + bb.index.minute
@@ -549,8 +549,8 @@ def live(code, b, atr, qb, plan_item, plan_dir, c1_dir, prev_hl, cfg=None):
         o, h, l, c, v = (bb[x].values.astype(float) for x in ("open", "high", "low", "close", "volume"))
         vw = vwap(h, l, c, v)
         i = len(c) - 1
-        if qb is not None and len(qb):
-            qq = qb if frame == "1分钟" else to5(qb)
+        qq = (qb if frame == "1分钟" else to5(qb)) if (qb is not None and len(qb)) else None
+        if qq is not None and len(qq):
             qv = vwap(*(qq[x].values.astype(float) for x in ("high", "low", "close", "volume")))
             qc, qo = float(qq["close"].iloc[-1]), float(qq["open"].iloc[0])
             q_dir = 1 if (qc > qv[-1] and qc > qo) else -1 if (qc < qv[-1] and qc < qo) else 0
@@ -589,7 +589,7 @@ def live(code, b, atr, qb, plan_item, plan_dir, c1_dir, prev_hl, cfg=None):
             ctxs.append("顺VWAP" if side_ok else "逆VWAP")
             ctxs.append("QQQ同向" if q_dir == d else "QQQ反向")
             g, checks = grade(d, plan_dir, side_ok, c1_dir, q_dir == d, "、".join(dict.fromkeys(near_lv)), stop, s, tmin)
-            if res["box"] and not box and frame == "1分钟":
+            if res["box"] and not box and frame == "1分钟" and g != "纪律不允许":
                 g = "震荡中"
             res["events"].append(dict(frame=frame, name=name, dir=d, grade=g, checks=checks, price=float(c[i]),
                                       stop_usd=round(stop, 2), why=CARDS[name][1], prob=prob_text(frame, name, ctxs),

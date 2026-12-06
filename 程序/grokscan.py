@@ -89,7 +89,7 @@ def post_time(url):
     pid = post_id(url)
     if not pid:
         return None
-    return dt.datetime.fromtimestamp(((int(pid) >> 22) + 1288834657657) / 1000, dt.timezone.utc)
+    return dt.datetime.fromtimestamp(((int(pid) >> 22) + 1288834974657) / 1000, dt.timezone.utc)
 
 
 def handle_of(url):
@@ -269,7 +269,8 @@ def premarket(cfg, log=lambda *a: None):
             for _, r in df.iterrows():
                 v = r.get("pre_change_rate")
                 try:
-                    out[str(r["code"]).replace("US.", "")] = float(v)
+                    f = float(v)
+                    out[str(r["code"]).replace("US.", "")] = f if f == f else None
                 except Exception:
                     out[str(r["code"]).replace("US.", "")] = None
             return out

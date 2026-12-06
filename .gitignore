@@ -1,10 +1,40 @@
+# 个人设置和密钥（仓库里只放 设置.example.json）
 设置.json
+个股设置.xlsx
+~$*.xlsx
+
+# 程序跑起来后生成的数据：K 线库、成交记录、缓存、提示音
 程序/data/
-程序/.venv/
-__pycache__/
-*.pyc
+程序/sounds/
+程序/.*
+
+# 每天的数据：只有这三份说明进仓库
+数据/*
+!数据/说明.md
+!数据/Claude使用说明.md
+!数据/基本纪律.md
+
+# 报告：回测报告、Word 报告、周报、日志都是程序跑出来的，不进仓库（回测结论汇总在 回测结论.md）
+报告/
+
+# 只在自己电脑上的东西
+TradingView数据/
 网站/
 host_setup/
+.发布仓库/
 .备份_改动前/
 *.app/
+
+# Python 和编辑器
+.venv/
+__pycache__/
+*.pyc
+.ruff_cache/
+.pytest_cache/
+.vscode/
+.idea/
+
+# 系统文件
 .DS_Store
+Thumbs.db
+desktop.ini

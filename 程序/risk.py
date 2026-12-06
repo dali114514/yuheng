@@ -52,18 +52,18 @@ def compute(positions, deals, prev_close):
         sell_q = sum(d["qty"] for d in ds if str(d["side"]).upper() not in ("BUY", "BUY_BACK"))
         buy_v = sum(d["qty"] * d["price"] for d in ds if str(d["side"]).upper() in ("BUY", "BUY_BACK")) * mult
         sell_v = sum(d["qty"] * d["price"] for d in ds if str(d["side"]).upper() not in ("BUY", "BUY_BACK")) * mult
-        overnight = sell_q - buy_q                    # 卖得比今天买得多 = 昨天就持有的部分
+        overnight = sell_q - buy_q                    # 不等于 0 = 包含昨天就持有的部分（>0 隔夜多仓，<0 隔夜空仓）
         pl = sell_v - buy_v
-        if overnight > 0:
+        if overnight != 0:
             pc = prev_close.get(code)
-            if pc is None:
+            if not pc:
                 missing.append(code)
-            else:
-                pl -= overnight * pc * mult
+                continue
+            pl -= overnight * pc * mult
         closed_pl += pl
         detail.append((code, pl))
     opens = {d.get("order_id") or f"{d['code']}|{i}" for i, d in enumerate(deals)
-             if str(d["side"]).upper() in ("BUY",)}
+             if str(d["side"]).upper() in ("BUY", "SELL_SHORT")}
     return dict(total=open_pl + closed_pl, open_pl=open_pl, closed_pl=closed_pl, n_trades=len(opens),
                 detail=detail, missing=missing)
 
@@ -109,7 +109,7 @@ def today(cfg, max_age=120):
                 try:
                     ret, d = mm.ctx.get_market_snapshot(res["missing"])
                     if ret == mm.ft.RET_OK:
-                        prev = {str(r["code"]): _num(r.get("prev_close_price")) for _, r in d.iterrows()}
+                        prev = {str(r["code"]): v for _, r in d.iterrows() if (v := _num(r.get("prev_close_price"))) > 0}
                 finally:
                     mm.close()
         except Exception:
@@ -162,3 +162,36 @@ def record(day, kind, value, limit_, note=""):
             con.close()
     except Exception:
         pass
+
+
+if __name__ == "__main__":
+    # ① 当天开当天平（期权 2 张，买 2.0 卖 2.5 → +$100）
+    r1 = compute([], [
+        dict(code="US.NVDA261120C180000", side="BUY", qty=2, price=2.0, order_id="o1"),
+        dict(code="US.NVDA261120C180000", side="SELL", qty=2, price=2.5, order_id="o2"),
+    ], {})
+    assert abs(r1["total"] - 100.0) < 1e-6 and r1["n_trades"] == 1 and not r1["missing"], r1
+
+    # ② 隔夜多仓今日平（昨收 120，今卖 122 × 100 股 → +$200）
+    r2 = compute([], [dict(code="US.NVDA", side="SELL", qty=100, price=122.0, order_id="o3")], {"US.NVDA": 120.0})
+    assert abs(r2["total"] - 200.0) < 1e-6 and not r2["missing"], r2
+
+    # ③ 隔夜空仓今日买回平仓（昨收 120，今买回 118 × 100 股 → +$200；期权卖方昨收 3.0 今买回 2.5 × 2 张 → +$100）
+    r3 = compute([], [
+        dict(code="US.NVDA", side="BUY_BACK", qty=100, price=118.0, order_id="o4"),
+        dict(code="US.AAPL261120C200000", side="BUY_BACK", qty=2, price=2.5, order_id="o5"),
+    ], {"US.NVDA": 120.0, "US.AAPL261120C200000": 3.0})
+    assert abs(r3["total"] - 300.0) < 1e-6 and not r3["missing"], r3
+
+    # ④ 隔夜仓查不到昨收价：进 missing，且不把整笔卖出金额计入 closed_pl
+    r4 = compute([], [dict(code="US.NVDA", side="SELL", qty=100, price=122.0, order_id="o6")], {})
+    assert r4["missing"] == ["US.NVDA"] and abs(r4["closed_pl"]) < 1e-6, r4
+
+    # ⑤ 仍在持仓的今日盈亏 + SELL_SHORT 计入开仓笔数
+    r5 = compute(
+        [dict(code="US.TSLA", qty=-10, today_pl_val=-45.0)],
+        [dict(code="US.TSLA", side="SELL_SHORT", qty=10, price=250.0, order_id="o7")],
+        {},
+    )
+    assert abs(r5["total"] - (-45.0)) < 1e-6 and r5["n_trades"] == 1, r5
+    print("risk.compute 自检通过")

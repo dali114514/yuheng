@@ -184,11 +184,19 @@ def new_c2():
         if not atr:
             continue
         b = b[(b.index.hour * 60 + b.index.minute) <= C2_END]
+        if len(b) <= c2.SIG_IDX + 1:
+            continue
         show, rev = _add_vwap(b.iloc[:c2.SIG_IDX + 1], b.iloc[c2.SIG_IDX + 1:])
         k = 100.0 / float(show["close"].iloc[-1])
         did = uuid.uuid4().hex[:12]
-        rule = c2.scan(b, atr, prev_close=c2.prev_close(code, day))
+        try:
+            cfg = json.loads((HERE.parent / "设置.json").read_text(encoding="utf-8"))
+        except Exception:
+            cfg = {}
+        rule = c2.scan(b, atr, cfg=cfg, prev_close=c2.prev_close(code, day))
         rule_r = c2.outcome(b, rule, tend="12:30") if rule["phase"] == "入场" else None
+        if len(PENDING) >= 50:
+            PENDING.pop(next(iter(PENDING)), None)
         PENDING[did] = dict(source="C2专项", code=code, rev_day=day, show=show, rev=rev, k=k, start=str(show.index[-1]),
                             mode="step", c2=True, zones=C2_ZONE, pos=0, atr=atr, rule=None, c2rule=rule, c2r=rule_r)
         bars = _pack(show, k, with_day=True)
@@ -234,6 +242,8 @@ def new_drill(mode="judge"):
         k = 100.0 / base
         tr = (show["high"] - show["low"]).tail(30).mean() * k
         did = uuid.uuid4().hex[:12]
+        if len(PENDING) >= 50:
+            PENDING.pop(next(iter(PENDING)), None)
         PENDING[did] = dict(q, show=show, rev=rev, k=k, start=str(show.index[-1]), mode=mode, pos=0)
 
         bars = _pack(show, k, with_day=True)
@@ -495,6 +505,18 @@ def stats():
                 skip_sig=dict(n=len(skipped_sig), rule_win=sum(1 for r in skipped_sig if r[3] == "目标")))
 
 
+def _host_ok(host_hdr):
+    """防 DNS 重绑定：只认本机地址。"""
+    if not host_hdr or any(ch in host_hdr for ch in ("@", "/", "\\", " ", "\t", "\r", "\n")):
+        return False
+    try:
+        from urllib.parse import urlsplit
+        h = (urlsplit("//" + host_hdr).hostname or "").lower()
+    except Exception:
+        return False
+    return h in ("127.0.0.1", "localhost", "::1")
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -503,11 +525,14 @@ class H(BaseHTTPRequestHandler):
         b = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(b)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(b)
 
     def do_GET(self):
+        if not _host_ok(self.headers.get("Host")):
+            return self._send(403, {"error": "forbidden"})
         try:
             if self.path in ("/", "/index.html"):
                 import version
@@ -516,8 +541,9 @@ class H(BaseHTTPRequestHandler):
                 self._send(200, (HERE / "yuheng.css").read_bytes(), "text/css; charset=utf-8")
             elif self.path.startswith("/brand/"):       # 玉衡标志素材（只认 brand 目录下的文件名）
                 name = self.path.removeprefix("/brand/").split("?")[0]
-                f = HERE / "brand" / name
-                if "/" in name or ".." in name or not f.is_file():
+                brand = (HERE / "brand").resolve()
+                f = (brand / name).resolve()
+                if "/" in name or "\\" in name or ".." in name or f.parent != brand or not f.is_file():
                     return self._send(404, {"error": "not found"})
                 self._send(200, f.read_bytes(), "image/png" if name.endswith(".png") else "image/x-icon")
             elif self.path.startswith("/api/new"):
@@ -534,6 +560,10 @@ class H(BaseHTTPRequestHandler):
             self._send(500, {"error": f"{type(e).__name__}: {e}"})
 
     def do_POST(self):
+        if not _host_ok(self.headers.get("Host")):
+            return self._send(403, {"error": "forbidden"})
+        if self.headers.get("Origin") not in (None, f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}", f"http://[::1]:{PORT}"):
+            return self._send(403, {"error": "forbidden"})
         try:
             n = int(self.headers.get("Content-Length") or 0)
             d = json.loads(self.rfile.read(n) or b"{}")

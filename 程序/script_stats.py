@@ -123,7 +123,11 @@ def run_code(code):
 
 
 def run(codes=None):
-    con = history.connect(LONG)
+    import sqlite3
+    dbp = LONG if LONG.exists() else history.DB_PATH
+    if not dbp.exists():
+        return pd.DataFrame()
+    con = sqlite3.connect(dbp.resolve().as_uri() + "?mode=ro", uri=True)
     try:
         cl = [r[0] for r in con.execute("SELECT DISTINCT code FROM bars_1m")]
     finally:
