@@ -9,7 +9,6 @@
   时间：美东工作日 7:00–9:30 每 5 分钟（盘前快照），9:30–16:00 每分钟。
   名单：今天纪律设置里的观察名单 + QQQ、SPY；还没定打法时用大盘股名单。只读行情，不下单。
 """
-import datetime as dt
 import json
 import os
 import signal
@@ -17,25 +16,16 @@ import sys
 import time
 import traceback
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 HERE = Path(__file__).resolve().parent
 BASE = HERE.parent
 sys.path.insert(0, str(HERE))
-ET = ZoneInfo("America/New_York")
+import osutil  # noqa: E402
+ET = osutil.ET
 HOT = BASE / "数据" / "热数据"
-PID_FILE = HERE / ".hot.pid"
 
-
-def et_now():
-    return dt.datetime.now(ET)
-
-
-def cfg_all():
-    try:
-        return json.loads((BASE / "设置.json").read_text(encoding="utf-8"))
-    except Exception:
-        return {}
+et_now = osutil.et_now
+cfg_all = osutil.load_cfg
 
 
 def codes_today():
@@ -143,8 +133,7 @@ def premarket(cfg, codes):
 
 
 def main():
-    PID_FILE.write_text(str(os.getpid()))
-    signal.signal(signal.SIGTERM, lambda *_: (PID_FILE.unlink(missing_ok=True), sys.exit(0)))
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     print("热数据启动", flush=True)
     import c2
     import c2watch
@@ -155,7 +144,7 @@ def main():
             cfg = cfg_all()
             n = et_now()
             m = n.hour * 60 + n.minute
-            if n.weekday() >= 5:
+            if not osutil.is_trading_day(n.date()):
                 time.sleep(300)
                 continue
             if n.date() != day:                                   # 新的一天：清掉昨天的 1 分钟文件
@@ -169,7 +158,7 @@ def main():
                     premarket(cfg, codes_today())
                 time.sleep(30)
                 continue
-            if 570 <= m <= 961:
+            if osutil.market_open(n, end_min=osutil.market_close_min(n.date()) + 2):
                 new = codes_today()
                 if new != codes or feed is None or not feed.ok:
                     codes = new

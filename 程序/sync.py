@@ -46,12 +46,6 @@ def _host(s):
     return hosts.pick(s.get("主机地址"), s.get("外网地址"), int(s["端口"]))
 
 
-def route(cfg):
-    import hosts
-    s = settings(cfg)
-    return hosts.route(s.get("主机地址"), s.get("外网地址"), int(s["端口"]))
-
-
 def _base(s):
     return f"http://{_host(s)[0]}:{int(s['端口'])}"
 
@@ -120,6 +114,12 @@ def status():
     return _load(STATUS, {})
 
 
+def _db_mtime(p):
+    """WAL 模式下写入先落在 -wal 文件里，取主库和 -wal 两者中最新的修改时间。"""
+    wal = p.with_name(p.name + "-wal")
+    return max((f.stat().st_mtime for f in (p, wal) if f.exists()), default=0.0)
+
+
 def run(cfg, full=False, log=lambda *a: None):
     """同步一轮。full=True：连历史 K 线库一起（收盘复盘后调用）。返回说明文字。"""
     s = settings(cfg)
@@ -137,7 +137,7 @@ def run(cfg, full=False, log=lambda *a: None):
     hist = DATA / "history.db"
     lan = _host(s)[1] == "局域网"
     if hist.exists() and (lan or s.get("历史库外网也同步")) and (full or not st.get("history_mtime") or
-                          (hist.stat().st_mtime != st.get("history_mtime") and time.time() - st.get("history_at", 0) > 20 * 3600)):
+                          (_db_mtime(hist) != st.get("history_mtime") and time.time() - st.get("history_at", 0) > 20 * 3600)):
         dbs.append(("history/history.db", hist))
     for rel, db in dbs:
         if not db.exists():
@@ -150,7 +150,7 @@ def run(cfg, full=False, log=lambda *a: None):
             main_ok = main_ok or rel == "data/trading.db"
             nbytes += os.path.getsize(tmp)
             if rel.startswith("history"):
-                st.update(history_mtime=db.stat().st_mtime, history_at=time.time())
+                st.update(history_mtime=_db_mtime(db), history_at=time.time())
         except Exception as e:
             errs.append(f"{rel}：{type(e).__name__} {str(e)[:60]}")
         finally:
@@ -162,7 +162,7 @@ def run(cfg, full=False, log=lambda *a: None):
     man = _load(MANIFEST, {})
     if REPORTS.exists():
         for p in sorted(REPORTS.rglob("*")):
-            if not p.is_file() or p.name in SKIP or p.name.startswith("~$"):
+            if not p.is_file() or p.name in SKIP or p.name.startswith("~$") or p.name.endswith(("日志.txt", "窗口输出.txt")):
                 continue
             rel = "reports/" + p.relative_to(REPORTS).as_posix()
             sig = [p.stat().st_size, int(p.stat().st_mtime)]
@@ -184,8 +184,8 @@ def run(cfg, full=False, log=lambda *a: None):
         st["last_ok"] = now                        # 交易数据库传成功就算这一轮成功；个别文件失败下一轮自动补
     st["last_err"] = "；".join(errs[:3]) if errs else None
     st["partial"] = bool(errs) and main_ok
-    STATUS.write_text(json.dumps(st, ensure_ascii=False), encoding="utf-8")
     st["route"] = _host(s)[1]
+    STATUS.write_text(json.dumps(st, ensure_ascii=False), encoding="utf-8")
     msg = f"E 盘同步（{st['route']}）：{sent} 个文件，{nbytes / 1e6:.1f} MB，{st['secs']} 秒"
     if not lan and not s.get("历史库外网也同步") and hist.exists():
         msg += "；历史 K 线库等回到家里局域网再同步"
@@ -195,5 +195,5 @@ def run(cfg, full=False, log=lambda *a: None):
 if __name__ == "__main__":
     import sys
     sys.path.insert(0, str(HERE))
-    import macro_report as mr
-    print(run(mr.load_config(), full="--full" in sys.argv, log=print))
+    import osutil
+    print(run(osutil.load_cfg(), full="--full" in sys.argv, log=print))

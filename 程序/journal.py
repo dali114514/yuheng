@@ -16,7 +16,6 @@
 盈亏按成交价计算，未扣佣金和费用。
 """
 import datetime as dt
-import json
 import re
 
 import store
@@ -53,6 +52,50 @@ def parse(code):
         return dict(underlying=u, kind="期权", opt_type="CALL" if cp == "C" else "PUT", strike=int(k) / 1000,
                     expiry=f"20{ymd[:2]}-{ymd[2:4]}-{ymd[4:]}", mult=100)
     return dict(underlying=c, kind="正股", opt_type=None, strike=None, expiry=None, mult=1)
+
+
+# ---------------------------------------------------------------- 开仓还是平仓（纪律程序、今日盈亏、熔断、交易记录共用）
+def side_sign(side):
+    """成交方向 → +1（买入 / 买回）或 -1（卖出 / 卖空）。"""
+    return 1 if str(side).upper() in ("BUY", "BUY_BACK") else -1
+
+
+def open_dir(code, sign):
+    """开仓的方向：买 CALL / 买正股 = 多，买 PUT / 卖空正股 = 空（卖出开仓的期权反过来）。"""
+    p = parse(code)
+    bull = ((p["opt_type"] == "CALL") == (sign > 0)) if p["kind"] == "期权" else sign > 0
+    return "多" if bull else "空"
+
+
+def start_positions(positions, deals):
+    """今天开盘前每个合约的持仓（多为正、空为负）= 现在的持仓 − 今天成交的净数量。
+    空头兼容两种给法：数量本身是负数，或 side（position_side）是 SHORT。"""
+    out = {}
+    for p in positions or []:
+        q = float(p.get("qty") or 0)
+        short = q < 0 or str(p.get("side") or "").upper() == "SHORT"
+        out[p["code"]] = out.get(p["code"], 0.0) + (-abs(q) if short else abs(q))
+    for d in deals:
+        out[d["code"]] = out.get(d["code"], 0.0) - side_sign(d["side"]) * float(d["qty"])
+    return out
+
+
+def mark_opens(deals, start=None):
+    """按时间逐笔判断开仓还是平仓，返回 [(成交, 是否开仓, 这笔之后的持仓)]。
+    看仓位、不看方向字样：moomoo 美股空仓时下「卖出」就是做空（富途 OpenAPI 交易常见问题 Q3），成交里不一定写 SELL_SHORT。
+    空仓时、或和已有仓位同方向 = 开仓。start = 开盘前持仓（start_positions）；读不到持仓时传 None，
+    这时空仓卖出期权当成平掉昨天的仓（只做期权买方），不计入持仓。"""
+    pos = dict(start or {})
+    out = []
+    for d in sorted(deals, key=lambda x: str(x.get("time") or "")):
+        s, p = side_sign(d["side"]), pos.get(d["code"], 0.0)
+        flat = abs(p) < 1e-9
+        if start is None and flat and s < 0 and parse(d["code"])["kind"] == "期权":
+            out.append((d, False, p))
+            continue
+        pos[d["code"]] = p + s * float(d["qty"])
+        out.append((d, flat or (p > 0) == (s > 0), pos[d["code"]]))
+    return out
 
 
 # ---------------------------------------------------------------- 拉成交
@@ -157,7 +200,7 @@ def build_trades(path=None):
                             "WHERE status NOT LIKE '%CANCEL%' AND status NOT LIKE '%FAIL%' ORDER BY ts, deal_id").fetchall()
         open_, done, orphan = {}, [], 0
         for deal_id, ts, code, side, qty, price in fills:
-            sgn = 1 if str(side).upper() in ("BUY", "BUY_BACK") else -1
+            sgn = side_sign(side)
             t = open_.get(code)
             if t is None and sgn < 0 and parse(code)["kind"] == "期权":
                 orphan += 1          # 只做期权买方：没有对应买入的卖出 = 开仓在记录开始之前，跳过
@@ -187,11 +230,7 @@ def build_trades(path=None):
             ao = t["ov"] / t["oq"] if t["oq"] else None
             ac = t["cv"] / t["cq"] if t["cq"] else None
             pnl = (ac - ao) * t["cq"] * p["mult"] * t["sgn"] if (ao is not None and ac is not None) else None
-            long_ = t["sgn"] > 0
-            if p["kind"] == "期权":
-                direction = "多" if (p["opt_type"] == "CALL") == long_ else "空"
-            else:
-                direction = "多" if long_ else "空"
+            direction = open_dir(t["code"], t["sgn"])
             hold = None
             if t["close_ts"]:
                 hold = (dt.datetime.fromisoformat(t["close_ts"]) - dt.datetime.fromisoformat(t["open_ts"])).total_seconds() / 60

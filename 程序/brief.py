@@ -13,7 +13,6 @@
 import datetime as dt
 import json
 import re
-import sqlite3
 import sys
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -26,15 +25,6 @@ INFO = HERE.parent / "数据" / "冷数据" / "信息面"
 US_WORDS = ["美联储", "鲍威尔", "FOMC", "降息", "加息", "美国", "美债", "美元", "关税", "特朗普", "白宫", "非农", "CPI", "PCE",
             "零售销售", "GDP", "纳指", "标普", "道指", "美股", "财政部", "收益率", "通胀", "就业", "初请", "原油", "沃勒", "联储"]
 
-
-
-def _ver():
-    """当前版本号（项目根目录 VERSION）。"""
-    try:
-        import version
-        return version.get()
-    except Exception:
-        return "?"
 
 def _pct(x):
     return "—" if x is None else f"{x:+.2f}%"
@@ -67,7 +57,8 @@ def prev_day_levels(codes):
     """{code: (前一天高, 前一天低)}（K 线库里最近一根日线）。"""
     out = {}
     try:
-        con = sqlite3.connect(Path(HERE / 'data' / 'history.db').resolve().as_uri() + "?mode=ro", uri=True)
+        import osutil
+        con = osutil.db_ro(HERE / "data" / "history.db")
         today = str(dt.datetime.now(ET).date())
         for c in codes:
             r = con.execute("SELECT high, low FROM bars_1d WHERE code = ? AND ts < ? ORDER BY ts DESC LIMIT 1", (c, today)).fetchone()
@@ -174,7 +165,7 @@ def reddit_block(cfg, codes, items, max_read=3):
         for c, d in hot[:max_read]:
             try:
                 r = RW.read_posts(cfg, c, c, lambda *a: None)
-            except Exception as e:
+            except Exception:
                 r = None
             if r:
                 L.append(f"- {c}：{r.get('tone', '')}；{r.get('mood', '')}；看涨期权 / 看跌期权：{r.get('calls_puts', '—')}。{str(r.get('summary') or '')[:150]}")
@@ -266,7 +257,8 @@ def build(cfg):
     codes = [c for c in q] or watch_codes_all(cfg)
     ov = overview()
     rd = reddit_block(cfg, codes, items)
-    L = [f"# 盘前资料 · {day}（美东）", "", f"玉衡5.0 v{_ver()} 生成", "",
+    import version
+    L = [f"# 盘前资料 · {day}（美东）", "", f"玉衡5.0 v{version.get()} 生成", "",
          f"程序整理于美东 {now:%H:%M}（悉尼 {now.astimezone(SYD):%H:%M}）。只放事实，不下结论；结论在和 Claude 讨论后写进「打法和纪律.md」。", "",
          "目录：一、大盘和日程　二、夜盘　三、全部自选股　四、Kill Zone 数据　五、个人策略 B（VWAP 回踩）分股票回测　六、个股消息"
          "　七、散户情绪　八、推特　九、宏观要闻", ""]

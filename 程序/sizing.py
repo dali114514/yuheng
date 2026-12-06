@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-import math
 import sys
 import time
 from pathlib import Path
@@ -150,7 +149,7 @@ def simulate_trade(g, vw, tmin, i, d, struct, atr, iv, prem_x, fa, fl, ph, pl, s
     C, H, L = c[e:xb + 1], h[e:xb + 1], l[e:xb + 1]
     VW = vw[e:xb + 1]
     call = d == 1
-    T0 = (I.DTE_TRADING * 390 + 16 * 60 - tmin[e] + 1) / I.YEAR_MIN
+    T0 = I.years_left(tmin[e])
     Tx = T0 - (tmin[e:xb + 1] - tmin[e] + 1) / I.YEAR_MIN          # 第 k 根收盘 / 盘中卖出时的剩余时间
     p0 = float(_opt(px, px, T0, iv, call))
     if p0 <= 0.01:
@@ -276,7 +275,7 @@ def run_symbol(args):
         if not (row["atr_prev"] > 0) or not (row["iv"] > 0) or not (row["pc"] > 0) or len(g) < 300:
             continue
         o, h, l, c, v = (g[x].values.astype(float) for x in ("open", "high", "low", "close", "volume"))
-        gcls = I._gap_class((o[0] - row["pc"]) / row["atr_prev"])
+        gcls = I.gap_class((o[0] - row["pc"]) / row["atr_prev"])
         want = {}
         for dd in ("L", "S"):
             p = picks.get((code, gcls, dd))
@@ -285,7 +284,7 @@ def run_symbol(args):
                     want.setdefault((x[0], dd), []).append(x)
         if not want:
             continue
-        vw = I._vwap(h, l, c, v)
+        vw = c2.vwap(h, l, c, v)
         tmin = g.index.hour.values * 60 + g.index.minute.values
         dtype = I.day_type(o, h, l, c, float(row["atr_prev"]))
         for sid, i, d, struct, fa, fl in I.signals(g, row, qg.get(day), c2s):
@@ -323,7 +322,7 @@ def portfolio(trades, scheme, streak=None, giveback=None):
                 run += p
                 peak = max(peak, run)
                 losing = losing + 1 if p < 0 else 0
-            if taken >= DAY_TRADES or pl <= -DAY_LOSS:
+            if (scheme != "roll" and taken >= DAY_TRADES) or pl <= -DAY_LOSS:
                 break
             if streak and losing >= streak:
                 break
@@ -397,7 +396,6 @@ def run(log=print):
     import multiprocessing as mp
     import os
     trades = {}
-    codes = sorted(syms)
     for name, pk in sets.items():
         rows = []
         cs = sorted({k[0] for k in pk})

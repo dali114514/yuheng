@@ -40,7 +40,6 @@ ul{margin:4px 0 6px;padding-left:18px} li{margin:2px 0}
 table{width:100%;border-collapse:collapse;font-size:12.5px}
 th{color:var(--muted);font-weight:500;text-align:left;border-bottom:1px solid var(--line);padding:4px 6px}
 td{border-bottom:1px solid var(--line);padding:5px 6px;vertical-align:top}
-tr.dim td{color:var(--muted)}
 .tg{display:grid;grid-template-columns:62px 1fr;gap:6px 8px;align-items:start}
 .tg .gl{color:var(--muted);font-size:12px;padding-top:5px}
 .tg .bs{display:flex;flex-wrap:wrap;gap:6px}
@@ -53,8 +52,6 @@ tr.dim td{color:var(--muted)}
 .out .tabs span.r::before{content:"● ";color:var(--warn)}
 .out .tabs span.on.r::before{color:#fff}
 pre{white-space:pre-wrap;font:12px/1.5 ui-monospace,Menlo,monospace;background:var(--bg);border-radius:7px;padding:8px;max-height:420px;overflow:auto;margin:8px 0 0}
-textarea{width:100%;font:inherit;border:1px solid var(--line);border-radius:7px;padding:7px;background:var(--bg);color:var(--ink);min-height:52px;resize:vertical}
-.row{display:flex;gap:8px;align-items:center;margin-top:6px;flex-wrap:wrap}
 details summary{cursor:pointer;font-weight:600;font-size:14px}
 .set{display:grid;grid-template-columns:1fr auto;gap:8px 12px;align-items:center;margin-top:10px}
 .set .lab{font-size:13px} .set .h{color:var(--muted);font-size:11.5px}
@@ -233,12 +230,11 @@ async function loadSettings(){
   let g = null, h = "";
   for (const f of s) {
     if (f.group !== g) { g = f.group; h += `<div class="grp">${esc(g)}</div>`; }
-    const id = "f_" + f.path.replace(/\W/g, "_");
     let ctl;
-    if (f.type === "bool") ctl = `<label class="sw"><input type="checkbox" id="${id}" ${f.value ? "checked" : ""} onchange="save('${f.path}', this.checked)"><span></span></label>`;
-    else if (f.type === "select") ctl = `<select id="${id}" onchange="save('${f.path}', this.value)">${f.options.map(o => `<option ${o === f.value ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>`;
+    if (f.type === "bool") ctl = `<label class="sw"><input type="checkbox" ${f.value ? "checked" : ""} onchange="save('${f.path}', this.checked)"><span></span></label>`;
+    else if (f.type === "select") ctl = `<select onchange="save('${f.path}', this.value)">${f.options.map(o => `<option ${o === f.value ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>`;
     else { const v = f.type === "list" ? (f.value || []).join(", ") : (f.value ?? "");
-      ctl = `<input type="${f.type === "number" ? "number" : "text"}" id="${id}" value="${esc(v)}" placeholder="${f.type === "number" ? "留空" : ""}" onchange="save('${f.path}', this.value)">`; }
+      ctl = `<input type="${f.type === "number" ? "number" : "text"}" value="${esc(v)}" placeholder="${f.type === "number" ? "留空" : ""}" onchange="save('${f.path}', this.value)">`; }
     h += `<div><div class="lab">${esc(f.label)}</div>${f.help ? `<div class="h">${esc(f.help)}</div>` : ""}</div><div>${ctl}</div>`;
   }
   $("settings").innerHTML = h;

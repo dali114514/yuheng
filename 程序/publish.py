@@ -6,7 +6,7 @@
       arch -arm64 程序/.venv/bin/python 程序/publish.py
   它会：
     1. 把「白名单」里的文件复制到 项目文件夹/.发布仓库/（这个仓库的本地副本）；
-       只发代码、页面、标志、说明文档、研究报告；不发 设置.json、数据/、程序/data/、成交记录、日志、网站/、host_setup/、备份。
+       只发代码、页面、标志、说明文档（回测结论汇总在 回测结论.md）；不发 设置.json、数据/、程序/data/、报告/、成交记录、日志、网站/、host_setup/、备份。
     2. 去掉个人信息（内网 / Tailscale 地址、本机用户路径），设置.json 换成密钥全清空的 设置.example.json。
     3. 安全检查：设置.json 里的每个密钥、存储口令、常见令牌格式只要在待发布的文件里出现一次，就停下、什么都不推。
     4. 提交、打标签 v<版本号>、推送 main，并用 CHANGELOG 里这一版的说明发一个公开 Release。
@@ -36,9 +36,8 @@ INCLUDE = [
     "程序/*.py", "程序/*.html", "程序/*.css", "程序/*.js", "程序/*.sh", "程序/*.applescript", "程序/requirements.txt",
     "程序/brand/*",
     "玉衡5.0.command", "修复App.command", "玉衡5.0.bat",
-    "VERSION", "CHANGELOG.md", "CONTRIBUTING.md", "CLAUDE.md", "数据结构.md", "使用说明.txt", "Discord机器人使用说明.md",
+    "VERSION", "CHANGELOG.md", "CONTRIBUTING.md", "CLAUDE.md", "数据结构.md", "回测结论.md", "使用说明.txt", "Discord机器人使用说明.md",
     "数据/说明.md", "数据/Claude使用说明.md", "数据/基本纪律.md",
-    "报告/*回测*.md", "报告/开盘剧本统计_*.md", "报告/形态概率_*.md", "报告/功能测试和重复检查_*.md", "报告/AI泡沫周报_*.md",
 ]
 EXCLUDE_NAMES = {"publish_readme.md"}
 SECRET_KEY = re.compile(r"(ID|令牌|Webhook|密钥|口令|地址|项目名|token|key|secret|password)", re.I)
@@ -46,7 +45,9 @@ PRIVATE = [  # (正则, 替换)
     (re.compile(r"100\.118\.29\.12"), "<这台 Mac 的 Tailscale 地址>"),
     (re.compile(r"100\.100\.148\.1\b"), "<主机的 Tailscale 地址>"),
     (re.compile(r"192\.168\.1\.108"), "<主机的局域网地址>"),
-    (re.compile(r"~/"), "~/"),
+    # 本机用户路径。故意拼开写：发布时这个文件自己也会被替换，写成一整串就会把规则本身换坏（以前就坏成了 "~/" 换 "~/"，安全检查永远不过）
+    (re.compile("/" + r"Users/[^/\s]+/"), "~/"),
+    (re.compile(r"[A-Za-z]:\\" + r"Users\\[^\\\s]+\\"), "~\\\\"),
 ]
 TOKEN_RE = re.compile(r"(sk-[A-Za-z0-9]{20,}|xai-[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|"
                       r"discord(app)?\.com/api/webhooks/\d+/[\w-]+|[\w-]{24}\.[\w-]{6}\.[\w-]{27})")
@@ -120,7 +121,7 @@ def collect():
     files = []
     for pat in INCLUDE:
         for f in sorted(ROOT.glob(pat)):
-            if f.is_file() and f.name not in EXCLUDE_NAMES and not f.name.startswith(".") and "周报_" != f.name[:3]:
+            if f.is_file() and f.name not in EXCLUDE_NAMES and not f.name.startswith("."):
                 files.append(f)
     return files
 
@@ -147,15 +148,10 @@ def prepare(v, dry=False):
     return first
 
 
-def build_tree(first):
-    if first:   # 第一次：main 换成玉衡 5 的内容（旧内容已经在 v4-optbot 分支）
-        for p in WORK.iterdir():
-            if p.name != ".git":
-                shutil.rmtree(p) if p.is_dir() else p.unlink()
-    else:       # 之后：只替换我们管理的部分，保证删掉的文件也同步删掉
-        for p in WORK.iterdir():
-            if p.name != ".git":
-                shutil.rmtree(p) if p.is_dir() else p.unlink()
+def build_tree():
+    for p in WORK.iterdir():     # 整个清空再按白名单放回，保证删掉的文件也同步删掉（第一次时旧内容已经在 v4-optbot 分支）
+        if p.name != ".git":
+            shutil.rmtree(p) if p.is_dir() else p.unlink()
     for f in collect():
         rel = f.relative_to(ROOT)
         dst = WORK / rel
@@ -172,9 +168,8 @@ def build_tree(first):
     (WORK / "设置.example.json").write_text(example_settings(), encoding="utf-8")
     (WORK / "README.md").write_text((HERE / "publish_readme.md").read_text(encoding="utf-8").replace("{{VERSION}}", version()),
                                     encoding="utf-8")
-    (WORK / ".gitattributes").write_text("*.bat text eol=crlf\n", encoding="utf-8")       # git 里也保持 CRLF
-    (WORK / ".gitignore").write_text("设置.json\n程序/data/\n程序/.venv/\n__pycache__/\n*.pyc\n"
-                                     "网站/\nhost_setup/\n.备份_改动前/\n*.app/\n.DS_Store\n", encoding="utf-8")
+    for name in (".gitignore", ".gitattributes"):   # 和工作区同一份（.gitattributes 让 .bat 在 git 里也保持 CRLF）
+        shutil.copy(ROOT / name, WORK / name)
 
 
 def scan():
@@ -220,21 +215,21 @@ def main():
     msg = notes(v)
     stamp_app(v)
     first = prepare(v)
-    build_tree(first)
+    build_tree()
     scan()
     sh("git", "add", "-A", cwd=WORK)
     if not sh("git", "status", "--porcelain", cwd=WORK, capture=True):
         print("没有变化，不用发布")
         return
     files = sh("git", "diff", "--cached", "--name-only", cwd=WORK, capture=True).splitlines()
-    sh("git", "commit", "-q", "-m", f"玉衡 v{v}\n\n{msg}\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>", cwd=WORK)
+    sh("git", "commit", "-q", "-m", f"玉衡 v{v}\n\n{msg}", cwd=WORK)
     sh("git", "tag", "-a", f"v{v}", "-m", f"玉衡 v{v}", cwd=WORK)
     if first:
         sh("git", "push", "--force", "origin", "main", cwd=WORK)     # 第一次：旧 main 已经存到 v4-optbot，覆盖
     else:
         sh("git", "push", "origin", "main", cwd=WORK)
     sh("git", "push", "origin", f"v{v}", cwd=WORK)
-    sh(GH, "release", "create", f"v{v}", "--repo", REPO, "--title", f"玉衡 v{v}", "--notes", msg + "\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)", cwd=WORK)
+    sh(GH, "release", "create", f"v{v}", "--repo", REPO, "--title", f"玉衡 v{v}", "--notes", msg, cwd=WORK)
     print(f"✓ 已发布 玉衡 v{v}（{len(files)} 个文件有变化）：https://github.com/{REPO}/releases/tag/v{v}")
 
 
@@ -242,8 +237,8 @@ if __name__ == "__main__":
     if "--dry-run" in sys.argv:          # 只生成到 .发布仓库 并做安全检查，不提交不推送
         v = version()
         notes(v)
-        first = prepare(v, dry=True)
-        build_tree(first)
+        prepare(v, dry=True)
+        build_tree()
         scan()
         print(sh("git", "status", "--short", cwd=WORK, capture=True)[:3000])
     else:

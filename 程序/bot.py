@@ -9,8 +9,6 @@ import asyncio
 import datetime as dt
 import os
 import re
-import signal
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -24,151 +22,16 @@ except Exception:
     pass
 
 HERE = Path(__file__).resolve().parent
-from zoneinfo import ZoneInfo
-ET = ZoneInfo("America/New_York")
 BASE = HERE.parent
 REPORT_DIR = BASE / "报告"
 PY = sys.executable
 sys.path.insert(0, str(HERE))
-import macro_report as mr          # noqa: E402
+import osutil                      # noqa: E402
+import version                     # noqa: E402
+from bot_util import (CMD_WORD, _chunks, _due, allowed, channel_for, find_procs, help_text, job_mark,  # noqa: E402
+                      kill_all, latest_report, log, match, opend_running, settings, wrong_channel)
 
-BOT_LOG = REPORT_DIR / "机器人日志.txt"
-
-CMDS = {
-    "judge": ("盘感",),
-    "plan": ("计划",),
-    "reason": ("原因",),
-    "review": ("复盘", "收盘复盘"),
-    "backfill": ("回填历史",),
-    "weekly": ("周报",),
-    "news": ("归档新闻", "新闻归档"),
-    "pack": ("简报", "今日资料", "盘前资料", "今日简报", "盘前报告"),
-    "reddit_on": ("开启散户监测", "开始散户监测", "打开散户监测"),
-    "reddit_off": ("停止散户监测", "关闭散户监测"),
-    "reddit": ("散户",),
-    "grok": ("grok", "雷达", "盘前消息", "盘前雷达"),
-    "night": ("夜盘复盘", "夜盘"),
-    "brief": ("快讯", "早报", "新闻", "盘前快讯"),
-    "report": ("给我报告", "生成报告", "出报告", "报告"),
-    "status": ("状态",),
-    "help": ("帮助", "help", "命令"),
-}
-HELP = None                                  # 帮助文字见 help_text()
-
-
-def log(text):
-    REPORT_DIR.mkdir(parents=True, exist_ok=True)
-    with BOT_LOG.open("a", encoding="utf-8") as fh:
-        fh.write(f"[{dt.datetime.now():%Y-%m-%d %H:%M:%S}] {text}\n")
-    print(text)
-
-
-
-# ---------------------------------------------------------------- 定时任务「今天做过没有」：记在文件里，重启机器人也不会再跑一遍
-JOBS_FILE = HERE / "data" / ".bot_jobs.json"
-
-
-def job_done(name, day):
-    try:
-        import json
-        return json.loads(JOBS_FILE.read_text(encoding="utf-8")).get(name) == str(day)
-    except Exception:
-        return False
-
-
-def job_mark(name, day):
-    import json
-    try:
-        d = json.loads(JOBS_FILE.read_text(encoding="utf-8"))
-    except Exception:
-        d = {}
-    d[name] = str(day)
-    try:
-        JOBS_FILE.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
-    except Exception as e:
-        log(f"记录定时任务状态失败：{e!r}")
-
-
-def _ver():
-    import version
-    return version.get()
-
-
-def settings():
-    cfg = mr.load_config()
-    s = dict(cfg.get("Discord机器人") or {})
-    return cfg, s
-
-
-def match(text):
-    t = re.sub(r"<@!?\d+>", "", text).strip().lower()
-    for cmd, words in CMDS.items():
-        if any(t == w or t.startswith(w) for w in words):
-            return cmd
-    return None
-
-
-def opend_running():
-    import osutil
-    pat = re.compile(r"moomoo_OpenD|OpenD\.app|FutuOpenD|OpenD(\.exe)?$", re.I)
-    return any(pat.search(" ".join(cl)) for _, cl in osutil.list_procs())
-
-
-def latest_report():
-    files = sorted(set(REPORT_DIR.glob("赚钱小助手_*.docx")) | set(REPORT_DIR.glob("玉衡5.0_*.docx")), key=lambda p: p.stat().st_mtime)
-    return files[-1] if files else None
-
-
-# 每个命令属于哪个频道（设置.json → Discord机器人 → 频道分工）
-CMD_CHANNEL = {"reddit_on": "散户", "reddit_off": "散户", "reddit": "散户", "grok": "快讯", "night": "快讯", "brief": "快讯", "report": "报告"}
-CMD_WORD = {"reddit_on": "开启散户监测", "reddit_off": "停止散户监测", "reddit": "散户", "grok": "雷达", "night": "夜盘", "brief": "快讯", "report": "给我报告"}
-
-
-def route(s):
-    """{"快讯": [id…], "报告": […], "监测": […]}，都转成字符串。"""
-    r = s.get("频道分工") or {}
-    return {k: [str(x).strip() for x in (v if isinstance(v, list) else [v]) if str(x).strip()]
-            for k, v in r.items() if k != "说明"}
-
-
-def channel_for(s, kind):
-    ids = route(s).get(kind) or []
-    return ids[0] if ids else None
-
-
-def wrong_channel(msg, s, cmd):
-    """命令发错频道时返回该去的频道 ID，否则返回 None。"""
-    kind = CMD_CHANNEL.get(cmd)
-    ids = route(s).get(kind) or []
-    if kind and ids and str(msg.channel.id) not in ids:
-        return ids[0]
-    return None
-
-
-def help_text(s):
-    r = route(s)
-    ch = lambda k: f"<#{r[k][0]}>" if r.get(k) else "任意频道"
-    return (f"**玉衡5.0 机器人 · v{_ver()}** 常用命令（直接发文字）：\n"
-            "· `简报`：一键生成今天的盘前报告（新闻、夜盘、Grok、Reddit、全部自选股、Kill Zone 数据），精简版回到这里（几分钟）\n"
-            "· `盘感 NVDA`：这只股票现在的盘感判断——历史相似情形的概率 + 追 / 等 / 观察 / 不做（盘中用，几秒）\n"
-            "· `复盘`：收盘复盘　· `周报`：本周总结　· `状态`：看连接情况\n"
-            "· `计划 …` / `原因 …`：快速记一句计划 / 给计划外交易补原因\n"
-            f"· {ch('报告')} `给我报告`：Word 报告　{ch('快讯')} `快讯` / `雷达` / `夜盘`　{ch('散户')} `散户` / `散户 TSLA`\n"
-            "完整说明见电脑上的「Discord机器人使用说明.md」。程序只读行情，不下单；结论仅供参考，不构成投资建议。")
-
-
-def allowed(msg, s):
-    chans = [str(c).strip() for c in (s.get("允许的频道ID") or []) if str(c).strip()]
-    chans += [c for ids in route(s).values() for c in ids]
-    if chans and str(msg.channel.id) not in chans:
-        return False
-    roles = [str(r).strip() for r in (s.get("允许的身份组") or []) if str(r).strip()]
-    if roles:
-        names = {r.name for r in getattr(msg.author, "roles", [])} | {str(r.id) for r in getattr(msg.author, "roles", [])}
-        if not names & set(roles):
-            return False
-    return True
-
+ET = osutil.ET
 
 # ================================================================ 命令
 REPORT_LOCK = asyncio.Lock()
@@ -188,6 +51,7 @@ async def do_report(msg, discord):
             out, _ = await asyncio.wait_for(proc.communicate(), timeout=900)
         except asyncio.TimeoutError:
             proc.kill()
+            await proc.wait()
             await msg.reply("❌ 生成报告超时（15 分钟），请稍后再试。")
             log("报告超时")
             return
@@ -206,7 +70,7 @@ async def do_report(msg, discord):
         if sh.get("启用") and "✓ 已发布" in text:
             key = re.search(r"(\d{4}-\d{2}-\d{2}_\d{4})", after.stem)
             link = f"\n网页版：https://{sh.get('网站项目名')}.pages.dev/r/{key.group(1)}.html" if key else ""
-        body = f"**玉衡5.0 v{_ver()}｜{dt.datetime.now():%m-%d %H:%M} 报告**\n" + "\n".join(lines[:8]) + link
+        body = f"**玉衡5.0 v{version.get()}｜{dt.datetime.now():%m-%d %H:%M} 报告**\n" + "\n".join(lines[:8]) + link
         body += "\n_仅供参考，不构成投资建议。_"
         await msg.reply(body[:1900], file=discord.File(str(after)))
         log(f"已发送报告 {after.name} 给 {msg.author}")
@@ -315,7 +179,12 @@ async def _grok_publish(fallback_send=None):
     ch_rep = CLIENT.get_channel(int(channel_for(s, "报告"))) if channel_for(s, "报告") else None
     for m in grokscan.brief(res):
         if m.strip():
-            await (ch_brief.send(m) if ch_brief else fallback_send(m))
+            if ch_brief:
+                await ch_brief.send(m)
+            elif fallback_send:
+                await fallback_send(m)
+            else:
+                log("Grok 简讯未发送：未配置 #快讯 频道")
     path = None
     try:
         path = await asyncio.to_thread(grokscan.word_report, res, BASE / "报告")
@@ -343,26 +212,25 @@ async def do_grok(msg):
 
 async def auto_grok_loop(client):
     """每个美股交易日美东「报告时间」跑一次。"""
-    sent = set()
+    sent_on = None
     while True:
         try:
             cfg, s = settings()
             g = cfg.get("Grok盘前") or {}
             if g.get("启用") and g.get("API密钥"):
                 now = dt.datetime.now(ET)
-                hh, mm = [int(x) for x in str(g.get("报告时间_美东") or "09:00").split(":")]
-                due = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
-                try:
-                    import grokscan
-                    gday = (grokscan.load_cache().get("latest") or {}).get("day")
-                except Exception:
-                    gday = None
-                if (now.weekday() < 5 and 0 <= (now - due).total_seconds() < 900 and now.date() not in sent
-                        and not job_done("grok", now.date()) and gday != str(now.date())):
-                    sent.add(now.date())
-                    job_mark("grok", now.date())
-                    async with GROK_LOCK:
-                        await _grok_publish()
+                if _due("grok", g.get("报告时间_美东") or "09:00", now, sent_on, window=900,
+                        weekday_ok=osutil.is_trading_day(now.date())):
+                    try:
+                        import grokscan
+                        gday = (grokscan.load_cache().get("latest") or {}).get("day")
+                    except Exception:
+                        gday = None
+                    if gday != str(now.date()):
+                        sent_on = now.date()
+                        job_mark("grok", now.date())
+                        async with GROK_LOCK:
+                            await _grok_publish()
         except Exception as e:
             log(f"自动 Grok 雷达出错：{e!r}")
         await asyncio.sleep(30)
@@ -395,44 +263,30 @@ async def auto_night_loop(client):
             _, s = settings()
             a = s.get("自动夜盘复盘") or {}
             if a.get("启用"):
-                tz = ZoneInfo(a.get("时区") or "America/New_York")
-                hh, mm = [int(x) for x in str(a.get("时间") or "04:10").split(":")]
-                now = dt.datetime.now(tz)
-                due = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
-                et_day = now.astimezone(ZoneInfo("America/New_York")).weekday()
-                if (now >= due and (now - due).total_seconds() < 600 and sent_on != now.date() and et_day < 5
-                        and not job_done("night", now.date())):
+                now = dt.datetime.now(ZoneInfo(a.get("时区") or "America/New_York"))
+                if _due("night", a.get("时间") or "04:10", now, sent_on, window=600,
+                        weekday_ok=osutil.is_trading_day(now.astimezone(ET).date())):
                     sent_on = now.date()
                     job_mark("night", now.date())
-                    target = channel_for(s, "快讯")
-                    ch = client.get_channel(int(target)) if target else None
-                    if ch is None:
-                        log("自动夜盘复盘：找不到 #快讯 频道")
-                    else:
-                        async with NIGHT_LOCK:
-                            import nightly
-                            cfg, _ = settings()
-                            msgs = [m for m in await asyncio.to_thread(nightly.build, cfg, log) if m and m.strip()]
-                            _save_nightly(msgs)
-                            if a.get("发到Discord", True):
+                    async with NIGHT_LOCK:
+                        import nightly
+                        cfg, _ = settings()
+                        msgs = [m for m in await asyncio.to_thread(nightly.build, cfg, log) if m and m.strip()]
+                        _save_nightly(msgs)
+                        if a.get("发到Discord", True):
+                            target = channel_for(s, "快讯")
+                            ch = client.get_channel(int(target)) if target else None
+                            if ch is None:
+                                log("自动夜盘复盘：已存本地，但找不到 #快讯 频道，未发送")
+                            else:
                                 for m in msgs:
                                     await ch.send(m)
-                        log(f"自动夜盘复盘已完成（{'已发到 #' + ch.name if a.get('发到Discord', True) else '只存进今日文件夹，内容合进今日简报'}）")
+                                log(f"自动夜盘复盘已完成（已发到 #{ch.name}）")
+                        else:
+                            log("自动夜盘复盘已完成（只存进今日文件夹，内容合进今日简报）")
         except Exception as e:
             log(f"自动夜盘复盘出错：{e!r}")
         await asyncio.sleep(30)
-
-
-def find_procs(script):
-    """这台电脑上所有运行「程序/<script>」的进程（不含自己和自己的父进程）。macOS / Windows / Linux 都能用。"""
-    import osutil
-    return osutil.find_script(script, exclude={os.getpid(), os.getppid()})
-
-
-def kill_all(script, wait=3.0):
-    """先礼后兵：先请它退出，等几秒还在就强制结束。返回清理掉的进程数。"""
-    import osutil
-    return osutil.terminate(find_procs(script), wait)
 
 
 async def do_status(msg):
@@ -526,10 +380,9 @@ async def auto_pack_loop(client):
             cfg, s = settings()
             a = s.get("今日简报") or {"启用": True, "时间": "08:45"}
             now = dt.datetime.now(ET)
-            hh, mm_ = [int(x) for x in str(a.get("时间") or "08:45").split(":")]
-            due = now.replace(hour=hh, minute=mm_, second=0, microsecond=0)
-            if (a.get("启用", True) and now.weekday() < 5 and now >= due and now.hour < 16 and done != now.date()
-                    and not job_done("pack", now.date())):
+            due = _due("pack", a.get("时间") or "08:45", now, done, window=None,
+                       weekday_ok=a.get("启用", True) and osutil.market_open(now, start_min=0))     # 收盘前（含半日市 13:00）才发
+            if due:
                 g = (cfg.get("Grok盘前") or {})
                 try:
                     import grokscan
@@ -563,7 +416,7 @@ async def auto_news_loop(client):
         try:
             now = dt.datetime.now(ET)
             m = now.hour * 60 + now.minute
-            due = now.weekday() < 5 and 240 <= m <= 1200 and time.time() - last >= 20 * 60
+            due = osutil.is_trading_day(now.date()) and 240 <= m <= 1200 and time.time() - last >= 20 * 60
             night = m >= 1320 and done_night != now.date()
             if due or night:
                 import news
@@ -613,11 +466,8 @@ async def auto_weekly_loop(client):
             _, s = settings()
             a = s.get("自动周报") or {"启用": True, "时间": "17:00"}
             if a.get("启用", True):
-                hh, mm_ = [int(x) for x in str(a.get("时间") or "17:00").split(":")]
                 now = dt.datetime.now(ET)
-                due = now.replace(hour=hh, minute=mm_, second=0, microsecond=0)
-                if (now.weekday() == 4 and now >= due and (now - due).total_seconds() < 3600 and sent_on != now.date()
-                        and not job_done("weekly", now.date())):
+                if _due("weekly", a.get("时间") or "17:00", now, sent_on, window=3600, weekday_ok=now.weekday() == 4):
                     sent_on = now.date()
                     job_mark("weekly", now.date())
                     target = channel_for(s, "报告")
@@ -632,32 +482,12 @@ async def auto_weekly_loop(client):
         await asyncio.sleep(60)
 
 
-def _chunks(text, n=1900):
-    out, cur = [], ""
-    for line in text.split("\n"):
-        if len(cur) + len(line) + 1 > n:
-            out.append(cur)
-            cur = ""
-        cur += line + "\n"
-    if cur.strip():
-        out.append(cur)
-    return out
-
-
-def _plan_day():
-    """计划写给哪一天：美东 16:00 前 = 今天，之后 / 周末 = 下一个交易日。"""
-    n = dt.datetime.now(ET)
-    d = n.date() + dt.timedelta(days=1 if n.hour >= 16 else 0)
-    while d.weekday() >= 5:
-        d += dt.timedelta(days=1)
-    return d
-
-
 async def do_plan(msg):
     import journal
+    import today
     text = re.sub(r"<@!?\d+>", "", msg.content or "").strip()
     text = re.sub(r"^计划[:：\s]*", "", text)
-    day = _plan_day()
+    day = today.session_day()
     if not text:
         p = await asyncio.to_thread(journal.get_plan, day)
         await msg.reply(f"{day} 的计划：{p['text']}" if p else
@@ -675,27 +505,28 @@ async def do_reason(msg):
     await msg.reply(await asyncio.to_thread(journal.set_reason, text))
 
 
-async def do_review(msg, channel=None):
+async def do_review(msg, channel=None, send=True):
     import review
     if REVIEW_LOCK.locked():
         if msg:
             await msg.reply("复盘正在进行中，稍等一下。")
-        return
+        return None
     async with REVIEW_LOCK:
         if msg:
             await msg.reply("开始收盘复盘：K 线入库 → 拉成交 → 匹配信号 → 评估结果，约 1–3 分钟……")
         cfg, _ = settings()
         text = await asyncio.to_thread(review.run, cfg, log)
-        ch = channel or msg.channel
-        for part in _chunks(text):
-            await ch.send(part)
+        if send:
+            ch = channel or msg.channel
+            for part in _chunks(text):
+                await ch.send(part)
         return text
 
 
 async def do_backfill(msg):
     import history
     n = dt.datetime.now(ET)
-    slow = n.weekday() < 5 and 9.5 <= n.hour + n.minute / 60 < 16
+    slow = osutil.market_open(n)
     if REVIEW_LOCK.locked():
         await msg.reply("复盘或回填正在进行中，稍等一下。")
         return
@@ -734,14 +565,15 @@ async def auto_close_loop(client):
             _, s = settings()
             a = s.get("自动收盘复盘") or {"启用": True, "时间": "16:20"}
             if a.get("启用", True):
-                hh, mm_ = [int(x) for x in str(a.get("时间") or "16:20").split(":")]
                 now = dt.datetime.now(ET)
-                due = now.replace(hour=hh, minute=mm_, second=0, microsecond=0)
-                if (now.weekday() < 5 and now >= due and (now - due).total_seconds() < 3 * 3600 and sent_on != now.date()
-                        and not job_done("close", now.date()) and time.time() >= next_try):
+                due = _due("close", a.get("时间") or "16:20", now, sent_on, window=3 * 3600,
+                           weekday_ok=osutil.is_trading_day(now.date()) and time.time() >= next_try)
+                if due:
                     sent_on = now.date()
                     job_mark("close", now.date())
                     ok = False
+                    last_text = ""
+                    ch = None
                     try:
                         target = channel_for(s, "报告")
                         ch = client.get_channel(int(target)) if target else None
@@ -749,14 +581,27 @@ async def auto_close_loop(client):
                             log("自动收盘复盘：找不到 #报告 频道")
                             ok = True                         # 设置问题，重试也没用
                         else:
-                            text = await do_review(None, channel=ch) or ""
-                            ok = not any(x in text for x in ("✗ K 线入库", "K 线没有入库", "1 分钟 0 根"))
-                            log(f"自动收盘复盘已发送到 #{ch.name}" + ("" if ok else "（K 线没入库，5 分钟后重试）"))
+                            last_text = await do_review(None, channel=ch, send=False) or ""
+                            ok = bool(last_text) and not any(x in last_text for x in ("✗ K 线入库", "K 线没有入库", "1 分钟 0 根"))
+                            if ok:
+                                for part in _chunks(last_text):
+                                    await ch.send(part)
+                                log(f"自动收盘复盘已发送到 #{ch.name}")
+                            else:
+                                log("自动收盘复盘未完成（K 线未入库或复盘锁占用），5 分钟后重试")
                     except Exception as e:
                         log(f"自动收盘复盘出错：{e!r}（5 分钟后重试）")
                     if not ok:
-                        sent_on, next_try = None, time.time() + 300
-                        job_mark("close", "")
+                        if time.time() + 300 >= (due + dt.timedelta(hours=3)).timestamp():
+                            if ch is not None:
+                                try:
+                                    await ch.send(f"⚠ 自动收盘复盘重试 3 小时仍未成功（{now:%Y-%m-%d}），请检查 OpenD 后手动发「复盘」。")
+                                except Exception:
+                                    pass
+                            log("自动收盘复盘：已到 3 小时重试上限，结束今日重试")
+                        else:
+                            sent_on, next_try = None, time.time() + 300
+                            job_mark("close", "")
         except Exception as e:
             log(f"自动收盘复盘出错：{e!r}")
         await asyncio.sleep(30)
@@ -770,13 +615,10 @@ async def auto_brief_loop(client):
             _, s = settings()
             a = s.get("自动快讯") or {}
             if a.get("启用"):
-                tz = ZoneInfo(a.get("时区") or "Australia/Sydney")
-                hh, mm = [int(x) for x in str(a.get("时间") or "01:00").split(":")]
-                now = dt.datetime.now(tz)
-                due = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
-                us_day = now.astimezone(ZoneInfo("America/New_York")).weekday() < 5
-                if (now >= due and (now - due).total_seconds() < 600 and sent_on != now.date()
-                        and (us_day or not a.get("只在美股交易日", True)) and not job_done("brief", now.date())):
+                now = dt.datetime.now(ZoneInfo(a.get("时区") or "Australia/Sydney"))
+                us_day = osutil.is_trading_day(now.astimezone(ET).date())
+                if _due("brief", a.get("时间") or "01:00", now, sent_on, window=600,
+                        weekday_ok=us_day or not a.get("只在美股交易日", True)):
                     sent_on = now.date()
                     job_mark("brief", now.date())
                     target = channel_for(s, "快讯") or next(
@@ -893,7 +735,7 @@ def main():
             await msg.reply("❌ 出错了，请让管理员看一下电脑上的「报告/机器人日志.txt」。")
 
     print("=" * 50)
-    print(f"  玉衡5.0 v{_ver()} · Discord 机器人（运行中）")
+    print(f"  玉衡5.0 v{version.get()} · Discord 机器人（运行中）")
     print("  关掉这个窗口或按 Control+C 即停止")
     print("=" * 50)
     try:
