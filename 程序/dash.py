@@ -106,21 +106,41 @@ class Live:
     def __init__(self):
         self.feed, self.codes, self.cache, self.lock = None, set(), {}, threading.Lock()
 
+    def close(self):
+        with self.lock:
+            if self.feed is not None:
+                self.feed.close()
+            self.feed, self.codes, self.cache = None, set(), {}
+
     def bars(self, code):
         with self.lock:
             hit = self.cache.get(code)
             if hit and time.time() - hit[0] < 8:
                 return hit[1]
-            if self.feed is None or not self.feed.ok or code not in self.codes:
+            if self.feed is None or not self.feed.ok:
                 import c2watch
                 want = set(self.codes) | {code, "QQQ"}
                 if self.feed is not None:
                     self.feed.close()
                 self.feed = c2watch.Feed(cfg_all(), sorted(want))
-                self.codes = want
+                self.codes = want if self.feed.ok else set()
+            elif code not in self.codes:
+                try:
+                    ret, _ = self.feed.mm.ctx.subscribe(["US." + code], [self.feed.mm.ft.SubType.K_1M], subscribe_push=False)
+                except Exception:
+                    self.feed.close()
+                    self.feed, self.codes = None, set()
+                    return None
+                if ret == self.feed.mm.ft.RET_OK:
+                    self.codes.add(code)
             if not self.feed.ok:
                 return None
-            b = self.feed.bars(code, et_now())
+            try:
+                b = self.feed.bars(code, et_now())
+            except Exception:
+                self.feed.close()
+                self.feed, self.codes = None, set()
+                return None
             self.cache[code] = (time.time(), b)
             return b
 
@@ -136,9 +156,12 @@ def _hist_day(code, day):
 
 def last_hist_day():
     import sqlite3
-    con = sqlite3.connect(Path(HERE / 'data' / 'history.db').resolve().as_uri() + "?mode=ro", uri=True)
+    p = HERE / "data" / "history.db"
+    if not p.exists():
+        return None
+    con = sqlite3.connect(p.resolve().as_uri() + "?mode=ro", uri=True)
     try:
-        r = con.execute("SELECT substr(ts,1,10) d FROM bars_1m WHERE code='QQQ' AND ts LIKE '% 15:59:00' ORDER BY ts DESC LIMIT 1").fetchone()
+        r = con.execute("SELECT substr(ts,1,10) d FROM bars_1m WHERE code='QQQ' AND (ts LIKE '% 15:59:00' OR ts LIKE '% 12:59:00') ORDER BY ts DESC LIMIT 1").fetchone()
     finally:
         con.close()
     return r[0] if r else None
@@ -370,7 +393,7 @@ def pos_levels(p, strat, und_px, near):
         e, sp, tp = tr["entry"], tr["stop_px"], tr.get("tgt_px")
         risk = abs(e - sp)
         ls = (und_px - sp) * d / risk if risk else None                   # 离止损还有几 R
-        lt = ((tp - und_px) * d / abs(tp - e)) if (tp is not None and tp != e) else None
+        lt = ((tp - und_px) * d / risk) if (tp is not None and risk) else None
         out.update(src=f"按选定策略（{tr['name']}，{tr['stop_name']} / {tr['tgt_name']}）", stop=sp, tgt=tp, unit="正股",
                    left_stop=None if ls is None else round(ls, 2), left_tgt=None if lt is None else round(lt, 2),
                    opt_stop=(tr.get("opt") or {}).get("stop"), opt_tgt=(tr.get("opt") or {}).get("tgt"))
@@ -438,10 +461,9 @@ def overview(q):
                        side=1 if px > vw[-1] else -1, dist=(px - vw[-1]) / r["atr"] if r.get("atr") else None,
                        spark=[round(float(x), 3) for x in c[-60:]], plan=(items.get(code) or {}).get("方向"))
             if code != "QQQ" and r.get("atr"):
-                res = patterns.live(code, b, r["atr"], qb, items.get(code), (items.get(code) or {}).get("方向") if plan else "双向",
-                                    None, (r["ph"], r["pl"]), cfg_all())
+                box = patterns.current_box(h, l, r["atr"], patterns.settings(cfg_all())) if len(b) >= 6 else None
                 st = c2.scan(b, r["atr"], cfg=cfg_all(), prev_close=r["pc"])
-                lite = dict(atr=r["atr"], refs=r, vwap=vw, box=res.get("box"), c2_reason=(st.get("reasons") or [""])[0],
+                lite = dict(atr=r["atr"], refs=r, vwap=vw, box=box, c2_reason=(st.get("reasons") or [""])[0],
                             c2=dict(phase=st["phase"], dir=st.get("dir"), entry=st.get("entry"), stop=st.get("stop"), target=st.get("target"),
                                     trig_t=st.get("trig_t"), trig_idx=st.get("trig_idx")))
                 vd = verdict(code, b, lite, qb, plan, items, live, options_of(code, px, refresh=False) if live else None,
@@ -542,7 +564,7 @@ def flow_of(code, fetch=True):
 
 
 def warm(codes_fn):
-    """盘中后台每 5 分钟把名单里每只的期权数据刷新一遍（界面打开时就不用等）。"""
+    """盘中后台每 5 分钟把名单里每只的期权数据刷新一遍（界面打开时就不用等）。收盘后自动关掉行情连接。"""
     while True:
         try:
             if market_open():
@@ -551,6 +573,9 @@ def warm(codes_fn):
                     if b is not None and len(b):
                         options_of(c, float(b.close.iloc[-1]))
                     time.sleep(2)
+            elif LIVE.feed is not None:
+                with OLOCK:
+                    LIVE.close()
         except Exception:
             pass
         time.sleep(60)
@@ -724,11 +749,10 @@ def card_info(code, day):
 
 def scorecard_add(d):
     """盯盘界面「记一张」（只限本机、只在盘中）：你填的 + 程序在这一刻自动算的客观项。"""
-    import today
     import scorecard
     if not market_open():
         raise ValueError("只在盘中（9:30–16:00）记：卡要留下单那一刻的情况")
-    day = str(today.session_day())
+    day = str(et_now().date())
     code = str(d.get("代码") or "").upper()
     if not code:
         raise ValueError("没有股票代码")
